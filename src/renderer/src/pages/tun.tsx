@@ -174,6 +174,7 @@ const Tun: React.FC = () => {
               selectedKey={values.stack}
               onSelectionChange={(key: Key) => setValues({ ...values, stack: key as TunStack })}
             >
+              <Tab key="mips" title="Mips" />
               <Tab key="gvisor" title="gVisor" />
               <Tab key="mixed" title="Mixed" />
               <Tab key="system" title="System" />
