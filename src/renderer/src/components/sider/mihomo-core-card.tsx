@@ -6,7 +6,6 @@ import { IoMdRefresh } from 'react-icons/io'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useLocation, useNavigate } from 'react-router-dom'
-import PubSub from 'pubsub-js'
 import useSWR from 'swr'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { LuCpu } from 'react-icons/lu'
@@ -39,14 +38,15 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
   const { t } = useTranslation()
 
   useEffect(() => {
-    const token = PubSub.subscribe('mihomo-core-changed', () => {
+    const handleCoreChanged = (): void => {
       mutate()
-    })
+    }
+    window.addEventListener('mihomo-core-changed', handleCoreChanged)
     window.electron.ipcRenderer.on('mihomoMemory', (_e, info: IMihomoMemoryInfo) => {
       setMem(info.inuse)
     })
     return (): void => {
-      PubSub.unsubscribe(token)
+      window.removeEventListener('mihomo-core-changed', handleCoreChanged)
       window.electron.ipcRenderer.removeAllListeners('mihomoMemory')
     }
   }, [])

@@ -198,7 +198,7 @@ export async function setProfileStr(id: string, content: string): Promise<void> 
 
 export async function getProfile(id: string | undefined): Promise<IMihomoConfig> {
   const profile = await getProfileStr(id)
-  let result = yaml.parse(profile, { merge: true }) || {}
+  let result = yaml.parse(profile, { merge: true, maxAliasCount: 3000 }) || {}
   if (typeof result !== 'object') result = {}
   return result
 }

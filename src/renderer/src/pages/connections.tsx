@@ -11,7 +11,6 @@ import { CgClose, CgTrash } from 'react-icons/cg'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { HiSortAscending, HiSortDescending } from 'react-icons/hi'
 import { includesIgnoreCase } from '@renderer/utils/includes'
-import { differenceWith, unionWith } from 'lodash'
 import { useTranslation } from 'react-i18next'
 
 let cachedConnections: IMihomoConnectionDetail[] = []
@@ -97,7 +96,14 @@ const Connections: React.FC = () => {
       setConnectionsInfo(info)
 
       if (!info.connections) return
-      const allConns = unionWith(activeConnections, allConnections, (a, b) => a.id === b.id)
+      const seenIds = new Set<string>()
+      const allConns: IMihomoConnectionDetail[] = []
+      for (const conn of [...activeConnections, ...allConnections]) {
+        if (!seenIds.has(conn.id)) {
+          seenIds.add(conn.id)
+          allConns.push(conn)
+        }
+      }
 
       const activeConns = info.connections.map((conn) => {
         const preConn = activeConnections.find((c) => c.id === conn.id)
@@ -110,7 +116,10 @@ const Connections: React.FC = () => {
           uploadSpeed: uploadSpeed
         }
       })
-      const closedConns = differenceWith(allConns, activeConns, (a, b) => a.id === b.id).map(
+      const activeIds = new Set(activeConns.map((c) => c.id))
+      const closedConns = allConns
+        .filter((c) => !activeIds.has(c.id))
+        .map(
         (conn) => {
           return {
             ...conn,

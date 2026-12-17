@@ -26,7 +26,7 @@ const GROUP_EXPAND_STATE_KEY = 'proxy_group_expand_state'
 
 // 自定义 hook 用于管理展开状态
 const useProxyState = (groups: IMihomoMixedGroup[]): {
-  virtuosoRef: React.RefObject<GroupedVirtuosoHandle>;
+  virtuosoRef: React.RefObject<GroupedVirtuosoHandle | null>;
   isOpen: boolean[];
   setIsOpen: React.Dispatch<React.SetStateAction<boolean[]>>;
   onScroll: (e: React.UIEvent<HTMLElement>) => void;

@@ -1,5 +1,11 @@
 export const defaultConfig: IAppConfig = {
   core: 'mihomo-alpha',
+  disableLoopbackDetector: false,
+  disableEmbedCA: false,
+  disableSystemCA: false,
+  skipSystemIpv6Check: false,
+  skipSafePathCheck: false,
+  safePaths: '',
   silentStart: false,
   appTheme: 'system',
   useWindowFrame: false,

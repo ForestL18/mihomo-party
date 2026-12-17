@@ -7,7 +7,6 @@ import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-c
 import { platform } from '@renderer/utils/init'
 import { FaNetworkWired } from 'react-icons/fa'
 import { IoMdCloudDownload } from 'react-icons/io'
-import PubSub from 'pubsub-js'
 import {
   mihomoUpgrade,
   restartCore,
@@ -87,7 +86,7 @@ const Mihomo: React.FC = () => {
     } catch (e) {
       alert(e)
     } finally {
-      PubSub.publish('mihomo-core-changed')
+      window.dispatchEvent(new Event('mihomo-core-changed'))
     }
   }
 
@@ -110,7 +109,7 @@ const Mihomo: React.FC = () => {
                     setUpgrading(true)
                     await mihomoUpgrade()
                     setTimeout(() => {
-                      PubSub.publish('mihomo-core-changed')
+                      window.dispatchEvent(new Event('mihomo-core-changed'))
                     }, 2000)
                     if (platform !== 'win32') {
                       new Notification(t('mihomo.coreAuthLost'), {

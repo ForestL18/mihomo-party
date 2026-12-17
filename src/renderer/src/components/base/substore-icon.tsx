@@ -1,5 +1,5 @@
 import { GenIcon } from 'react-icons'
-function SubStoreIcon(props): JSX.Element {
+function SubStoreIcon(props): React.JSX.Element {
   return GenIcon({
     tag: 'svg',
     attr: { viewBox: '0 0 192 192' },

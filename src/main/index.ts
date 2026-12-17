@@ -26,19 +26,6 @@ let quitTimeout: NodeJS.Timeout | null = null
 let sysProxyDisabled = false
 export let mainWindow: BrowserWindow | null = null
 
-// 检查UAC是否启用
-// function isUACEnabled(): boolean {
-//   try {
-//     const result = execSync(
-//       'reg query "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v ConsentPromptBehaviorAdmin',
-//       { encoding: 'utf8', timeout: 5000 }
-//     )
-//     return !result.includes('0x0')
-//   } catch {
-//     return false // 如果检测失败，假设UAC关闭
-//   }
-// }
-
 function canPromptUAC(): boolean {
   try {
     const base = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'

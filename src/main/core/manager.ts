@@ -97,8 +97,6 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
       })
     }
   }
-  const stdout = createWriteStream(logPath(), { flags: 'a' })
-  const stderr = createWriteStream(logPath(), { flags: 'a' })
   const env = {
     DISABLE_LOOPBACK_DETECTOR: String(disableLoopbackDetector),
     DISABLE_EMBED_CA: String(disableEmbedCA),
@@ -125,6 +123,8 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
       resolve([new Promise(() => {})])
     })
   }
+  const stdout = createWriteStream(logPath(), { flags: 'a' })
+  const stderr = createWriteStream(logPath(), { flags: 'a' })
   child.on('close', async (code, signal) => {
     await writeFile(logPath(), `[Manager]: Core closed, code: ${code}, signal: ${signal}\n`, {
       flag: 'a'
@@ -140,29 +140,36 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
   child.stdout?.pipe(stdout)
   child.stderr?.pipe(stderr)
   return new Promise((resolve, reject) => {
-    child.stdout?.on('data', async (data) => {
+    const onStartupData = async (data: Buffer): Promise<void> => {
       const str = data.toString()
       if (str.includes('configure tun interface: operation not permitted')) {
+        child.stdout?.off('data', onStartupData)
         patchControledMihomoConfig({ tun: { enable: false } })
         mainWindow?.webContents.send('controledMihomoConfigUpdated')
         ipcMain.emit('updateTrayMenu')
         reject(i18next.t('tun.error.tunPermissionDenied'))
+        return
       }
 
-      if ((process.platform !== 'win32' && str.includes('External controller unix listen error')) ||
+      if (
+        (process.platform !== 'win32' && str.includes('External controller unix listen error')) ||
         (process.platform === 'win32' && str.includes('External controller pipe listen error'))
       ) {
+        child.stdout?.off('data', onStartupData)
         reject(i18next.t('mihomo.error.externalControllerListenError'))
+        return
       }
 
       if (
         (process.platform !== 'win32' && str.includes('RESTful API unix listening at')) ||
         (process.platform === 'win32' && str.includes('RESTful API pipe listening at'))
       ) {
+        child.stdout?.off('data', onStartupData)
         resolve([
-          new Promise((resolve) => {
-            child.stdout?.on('data', async (data) => {
-              if (data.toString().includes('Start initial Compatible provider default')) {
+          new Promise((resolveReady) => {
+            const onProviderReady = async (readyData: Buffer): Promise<void> => {
+              if (readyData.toString().includes('Start initial Compatible provider default')) {
+                child.stdout?.off('data', onProviderReady)
                 try {
                   mainWindow?.webContents.send('groupsUpdated')
                   mainWindow?.webContents.send('rulesUpdated')
@@ -171,9 +178,10 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
                   // ignore
                 }
                 await patchMihomoConfig({ 'log-level': logLevel })
-                resolve()
+                resolveReady()
               }
-            })
+            }
+            child.stdout?.on('data', onProviderReady)
           })
         ])
         await startMihomoTraffic()
@@ -182,7 +190,8 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
         await startMihomoMemory()
         retry = 10
       }
-    })
+    }
+    child.stdout?.on('data', onStartupData)
   })
 }
 

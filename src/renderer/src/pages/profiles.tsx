@@ -155,17 +155,20 @@ const Profiles: React.FC = () => {
   )
 
   useEffect(() => {
-    pageRef.current?.addEventListener('dragover', (e) => {
+    const pageEl = pageRef.current
+    if (!pageEl) return
+
+    const onDragOver = (e: DragEvent): void => {
       e.preventDefault()
       e.stopPropagation()
       setFileOver(true)
-    })
-    pageRef.current?.addEventListener('dragleave', (e) => {
+    }
+    const onDragLeave = (e: DragEvent): void => {
       e.preventDefault()
       e.stopPropagation()
       setFileOver(false)
-    })
-    pageRef.current?.addEventListener('drop', async (event) => {
+    }
+    const onDrop = async (event: DragEvent): Promise<void> => {
       event.preventDefault()
       event.stopPropagation()
       if (event.dataTransfer?.files) {
@@ -183,11 +186,15 @@ const Profiles: React.FC = () => {
         }
       }
       setFileOver(false)
-    })
+    }
+
+    pageEl.addEventListener('dragover', onDragOver)
+    pageEl.addEventListener('dragleave', onDragLeave)
+    pageEl.addEventListener('drop', onDrop)
     return (): void => {
-      pageRef.current?.removeEventListener('dragover', () => {})
-      pageRef.current?.removeEventListener('dragleave', () => {})
-      pageRef.current?.removeEventListener('drop', () => {})
+      pageEl.removeEventListener('dragover', onDragOver)
+      pageEl.removeEventListener('dragleave', onDragLeave)
+      pageEl.removeEventListener('drop', onDrop)
     }
   }, [])
 

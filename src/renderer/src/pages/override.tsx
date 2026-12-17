@@ -75,23 +75,27 @@ const Override: React.FC = () => {
   }
 
   useEffect(() => {
-    pageRef.current?.addEventListener('dragover', (e) => {
+    const pageEl = pageRef.current
+    if (!pageEl) return
+
+    const onDragOver = (e: DragEvent): void => {
       e.preventDefault()
       e.stopPropagation()
       setFileOver(true)
-    })
-    pageRef.current?.addEventListener('dragleave', (e) => {
+    }
+    const onDragLeave = (e: DragEvent): void => {
       e.preventDefault()
       e.stopPropagation()
       setFileOver(false)
-    })
-    pageRef.current?.addEventListener('drop', async (event) => {
+    }
+    const onDrop = async (event: DragEvent): Promise<void> => {
       event.preventDefault()
       event.stopPropagation()
       if (event.dataTransfer?.files) {
         const file = event.dataTransfer.files[0]
         if (file.name.endsWith('.js') || file.name.endsWith('.yaml')) {
-          const content = await readTextFile(file.path)
+          const filePath = window.api.webUtils.getPathForFile(file)
+          const content = await readTextFile(filePath)
           try {
             await addOverrideItem({
               name: file.name,
@@ -107,11 +111,15 @@ const Override: React.FC = () => {
         }
       }
       setFileOver(false)
-    })
+    }
+
+    pageEl.addEventListener('dragover', onDragOver)
+    pageEl.addEventListener('dragleave', onDragLeave)
+    pageEl.addEventListener('drop', onDrop)
     return (): void => {
-      pageRef.current?.removeEventListener('dragover', () => {})
-      pageRef.current?.removeEventListener('dragleave', () => {})
-      pageRef.current?.removeEventListener('drop', () => {})
+      pageEl.removeEventListener('dragover', onDragOver)
+      pageEl.removeEventListener('dragleave', onDragLeave)
+      pageEl.removeEventListener('drop', onDrop)
     }
   }, [])
 
