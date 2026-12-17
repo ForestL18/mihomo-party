@@ -42,25 +42,37 @@ export let mainWindow: BrowserWindow | null = null
 function canPromptUAC(): boolean {
   try {
     const base = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
-
-    const luaOut = execSync(`reg query "${base}" /v EnableLUA`, {
+    const out = execSync(`reg query "${base}"`, {
       encoding: 'utf8',
-      timeout: 5000
+      timeout: 5000,
+      windowsHide: true
     })
-    const luaMatch = luaOut.match(/EnableLUA\s+REG_DWORD\s+0x([0-9a-fA-F]+)/)
-    const enableLUA = luaMatch ? parseInt(luaMatch[1], 16) : 0
-
-    const consentOut = execSync(`reg query "${base}" /v ConsentPromptBehaviorAdmin`, {
-      encoding: 'utf8',
-      timeout: 5000
-    })
-    const consentMatch = consentOut.match(/ConsentPromptBehaviorAdmin\s+REG_DWORD\s+0x([0-9a-fA-F]+)/)
-    const consentBehavior = consentMatch ? parseInt(consentMatch[1], 16) : 0
-
-    return enableLUA !== 0 && consentBehavior !== 0
+    const luaMatch = out.match(/EnableLUA\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i)
+    const enableLUA = luaMatch ? parseInt(luaMatch[1], 16) : 1
+    // EnableLUA=1 时，无论 ConsentPromptBehaviorAdmin 是弹窗还是静默(0)，RunAs 均可提权
+    return enableLUA !== 0
   } catch {
-    return false
+    return true
   }
+}
+
+function escapePsSingleQuote(str: string): string {
+  return str.replace(/'/g, "''")
+}
+
+function elevateWithPowerShell(): void {
+  const filePath = escapePsSingleQuote(exePath())
+  const extraArgs = process.argv.slice(1)
+  const argPart =
+    extraArgs.length > 0
+      ? ` -ArgumentList @(${extraArgs.map((a) => `'${escapePsSingleQuote(a)}'`).join(',')})`
+      : ''
+  const psCommand = `Start-Process -FilePath '${filePath}'${argPart} -Verb RunAs -WindowStyle Normal`
+  // 使用 UTF-16LE Base64 的 -EncodedCommand，避免中文路径乱码、引号注入及落地 .ps1 文件
+  const encoded = Buffer.from(psCommand, 'utf16le').toString('base64')
+  execSync(`powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`, {
+    windowsHide: true
+  })
 }
 
 if (process.platform === 'win32' && !is.dev && !process.argv.includes('noadmin')) {
@@ -77,30 +89,29 @@ if (process.platform === 'win32' && !is.dev && !process.argv.includes('noadmin')
         throw new Error('mihomo-party-run.exe not found')
       } else {
         try {
-          execSync('%SystemRoot%\\System32\\schtasks.exe /run /tn mihomo-party-run')
-        } catch (scheduleError) {
-          if (!canPromptUAC()) {
-            // UAC关闭，直接提示用户手动以管理员身份运行
-            dialog.showErrorBox(
-              '首次启动请以管理员权限运行',
-              '检测到UAC已关闭，无法自动提升权限\n请右键点击应用程序图标，选择"以管理员身份运行"'
-            )
-            app.exit()
-          }
-
-          // UAC正常，继续原有的PowerShell提升逻辑
-          const psCommand = `Start-Process -FilePath "${exePath()}" -Verb RunAs -WindowStyle Normal`
-
-          const psScriptPath = path.join(taskDir(), 'elevate.ps1')
-          writeFileSync(psScriptPath, psCommand);
-
-          // execSync阻塞当前进程，并启动ps程序以运行ps脚本，ps脚本中的内容为启动异步进程
-          // ps程序运行完脚本后立即结束，execSync停止阻塞继续运行，而启动的异步进程继续运行
-          execSync(`powershell.exe -ExecutionPolicy Bypass -File "${psScriptPath}"`, {
+          execSync('%SystemRoot%\\System32\\schtasks.exe /run /tn mihomo-party-run', {
             windowsHide: true
           })
-
-          app.exit()
+        } catch {
+          if (!canPromptUAC()) {
+            // 系统已彻底禁用 UAC，提示用户手动以管理员身份运行
+            dialog.showErrorBox(
+              '首次启动请以管理员权限运行',
+              '检测到系统已彻底禁用UAC，无法自动提升权限\n请右键点击应用程序图标，选择"以管理员身份运行"'
+            )
+          } else {
+            try {
+              elevateWithPowerShell()
+            } catch (psError) {
+              const stderrBuf = (psError as { stderr?: Buffer }).stderr
+              const stderrStr = stderrBuf ? iconv.decode(stderrBuf, 'gbk') : ''
+              const errText = `${psError}\n${stderrStr}`
+              // 用户在 UAC 弹窗点击了“否/取消”（Win32 ERROR_CANCELLED = 1223）
+              if (!/1223|canceled by the user|已取消/i.test(errText)) {
+                throw psError
+              }
+            }
+          }
         }
       }
     } catch (e) {
