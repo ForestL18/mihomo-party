@@ -1,3 +1,4 @@
+import { canDeferSubStore } from './memory-policy'
 import {
   appConfigPath,
   controledMihomoConfigPath,
@@ -240,8 +241,10 @@ export async function init(): Promise<void> {
   await migration()
   await initFiles()
   await cleanup()
-  await startSubStoreFrontendServer()
-  await startSubStoreBackendServer()
+  if (!canDeferSubStore(await getAppConfig())) {
+    await startSubStoreFrontendServer()
+    await startSubStoreBackendServer()
+  }
   const { sysProxy } = await getAppConfig()
   try {
     if (sysProxy.enable) {

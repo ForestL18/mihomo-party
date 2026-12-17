@@ -1,3 +1,4 @@
+import { syncStreams } from '../core/mihomoApi'
 import { is } from '@electron-toolkit/utils'
 import { BrowserWindow, ipcMain } from 'electron'
 import windowStateKeeper from 'electron-window-state'
@@ -34,6 +35,8 @@ async function createFloatingWindow(): Promise<void> {
       sandbox: false
     }
   })
+  floatingWindow.on('show', syncStreams)
+  floatingWindow.on('hide', syncStreams)
   floatingWindowState.manage(floatingWindow)
   floatingWindow.on('ready-to-show', () => {
     applyTheme(customTheme)
@@ -43,11 +46,17 @@ async function createFloatingWindow(): Promise<void> {
   floatingWindow.on('moved', () => {
     if (floatingWindow) floatingWindowState.saveState(floatingWindow)
   })
-  ipcMain.on('updateFloatingWindow', () => {
+  const update = (): void => {
     if (floatingWindow) {
       floatingWindow?.webContents.send('controledMihomoConfigUpdated')
       floatingWindow?.webContents.send('appConfigUpdated')
     }
+  }
+  ipcMain.on('updateFloatingWindow', update)
+  floatingWindow.once('closed', () => {
+    ipcMain.off('updateFloatingWindow', update)
+    floatingWindow = null
+    syncStreams()
   })
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     floatingWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/floating.html`)
@@ -75,11 +84,7 @@ export async function triggerFloatingWindow(): Promise<void> {
 }
 
 export async function closeFloatingWindow(): Promise<void> {
-  if (floatingWindow) {
-    floatingWindow.close()
-    floatingWindow.destroy()
-    floatingWindow = null
-  }
+  floatingWindow?.destroy()
   await showTrayIcon()
   await patchAppConfig({ disableTray: false })
 }

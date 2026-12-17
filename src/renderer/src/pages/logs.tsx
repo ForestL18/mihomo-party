@@ -1,6 +1,6 @@
 import BasePage from '@renderer/components/base/base-page'
 import LogItem from '@renderer/components/logs/log-item'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Divider, Input } from '@heroui/react'
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso'
 import { IoLocationSharp } from 'react-icons/io5'
@@ -9,35 +9,11 @@ import { useTranslation } from 'react-i18next'
 
 import { includesIgnoreCase } from '@renderer/utils/includes'
 
-const cachedLogs: {
-  log: IMihomoLogInfo[]
-  trigger: ((i: IMihomoLogInfo[]) => void) | null
-  clean: () => void
-} = {
-  log: [],
-  trigger: null,
-  clean(): void {
-    this.log = []
-    if (this.trigger !== null) {
-      this.trigger(this.log)
-    }
-  }
-}
-
-window.electron.ipcRenderer.on('mihomoLogs', (_e, log: IMihomoLogInfo) => {
-  log.time = new Date().toLocaleString()
-  cachedLogs.log.push(log)
-  if (cachedLogs.log.length >= 500) {
-    cachedLogs.log.shift()
-  }
-  if (cachedLogs.trigger !== null) {
-    cachedLogs.trigger(cachedLogs.log)
-  }
-})
+import { clearLogs, logStore } from '@renderer/utils/live-history'
 
 const Logs: React.FC = () => {
   const { t } = useTranslation()
-  const [logs, setLogs] = useState<IMihomoLogInfo[]>(cachedLogs.log)
+  const logs = useSyncExternalStore(logStore.subscribe, logStore.read)
   const [filter, setFilter] = useState('')
   const [trace, setTrace] = useState(true)
 
@@ -59,18 +35,8 @@ const Logs: React.FC = () => {
     })
   }, [filteredLogs, trace])
 
-  useEffect(() => {
-    const old = cachedLogs.trigger
-    cachedLogs.trigger = (a): void => {
-      setLogs([...a])
-    }
-    return (): void => {
-      cachedLogs.trigger = old
-    }
-  }, [])
-
   return (
-    <BasePage title={t('logs.title')}>
+    <BasePage keepWindow={!!filter} title={t('logs.title')}>
       <div className="sticky top-0 z-40">
         <div className="w-full flex p-2">
           <Input
@@ -100,9 +66,7 @@ const Logs: React.FC = () => {
             className="ml-2"
             variant="light"
             color="danger"
-            onPress={() => {
-              cachedLogs.clean()
-            }}
+            onPress={clearLogs}
           >
             <CgTrash className="text-lg" />
           </Button>
@@ -118,7 +82,7 @@ const Logs: React.FC = () => {
               <LogItem
                 index={i}
                 key={log.payload + i}
-                time={log.time}
+                time={new Date(log.receivedAt).toLocaleString()}
                 type={log.type}
                 payload={log.payload}
               />

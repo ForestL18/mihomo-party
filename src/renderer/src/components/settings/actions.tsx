@@ -1,4 +1,4 @@
-import { Button, Tooltip } from '@heroui/react'
+import { Button } from '@heroui/react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import {
@@ -11,7 +11,6 @@ import {
 import { useState } from 'react'
 import UpdaterModal from '../updater/updater-modal'
 import { version } from '@renderer/utils/init'
-import { IoIosHelpCircle } from 'react-icons/io'
 import { getDriver } from '@renderer/App'
 import { useTranslation } from 'react-i18next'
 import BaseConfirmModal from '../base/base-confirm-modal'
@@ -64,8 +63,8 @@ const Actions: React.FC = () => {
                   setChangelog(version.changelog)
                   setOpenUpdate(true)
                 } else {
-                  new window.Notification(t('actions.update.upToDate.title'), { 
-                    body: t('actions.update.upToDate.body') 
+                  new window.Notification(t('actions.update.upToDate.title'), {
+                    body: t('actions.update.upToDate.body')
                   })
                 }
               } catch (e) {
@@ -78,30 +77,14 @@ const Actions: React.FC = () => {
             {t('actions.update.button')}
           </Button>
         </SettingItem>
-        <SettingItem
-          title={t('actions.reset.title')}
-          actions={
-            <Tooltip content={t('actions.reset.tooltip')}>
-              <Button isIconOnly size="sm" variant="light">
-                <IoIosHelpCircle className="text-lg" />
-              </Button>
-            </Tooltip>
-          }
-          divider
-        >
+        <SettingItem title={t('actions.reset.title')} help={t('actions.reset.tooltip')} divider>
           <Button size="sm" onPress={() => setShowResetConfirm(true)}>
             {t('actions.reset.button')}
           </Button>
         </SettingItem>
         <SettingItem
           title={t('actions.heapSnapshot.title')}
-          actions={
-            <Tooltip content={t('actions.heapSnapshot.tooltip')}>
-              <Button isIconOnly size="sm" variant="light">
-                <IoIosHelpCircle className="text-lg" />
-              </Button>
-            </Tooltip>
-          }
+          help={t('actions.heapSnapshot.tooltip')}
           divider
         >
           <Button size="sm" onPress={createHeapSnapshot}>
@@ -110,13 +93,7 @@ const Actions: React.FC = () => {
         </SettingItem>
         <SettingItem
           title={t('actions.lightMode.title')}
-          actions={
-            <Tooltip content={t('actions.lightMode.tooltip')}>
-              <Button isIconOnly size="sm" variant="light">
-                <IoIosHelpCircle className="text-lg" />
-              </Button>
-            </Tooltip>
-          }
+          help={t('actions.lightMode.tooltip')}
           divider
         >
           <Button size="sm" onPress={quitWithoutCore}>

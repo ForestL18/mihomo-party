@@ -1,23 +1,16 @@
+import { createHash } from 'node:crypto'
+import { Recent } from '../../shared/recent'
 import axios, { AxiosInstance } from 'axios'
 import { getAppConfig, getControledMihomoConfig } from '../config'
 import { mainWindow } from '..'
 import WebSocket from 'ws'
 import { tray } from '../resolve/tray'
 import { calcTraffic } from '../utils/calc'
-import { getRuntimeConfig } from './factory'
+import { runtimeGroups, runtimeRevision } from './factory'
 import { floatingWindow } from '../resolve/floatingWindow'
 import { mihomoIpcPath } from './manager'
 
 let axiosIns: AxiosInstance = null!
-let mihomoTrafficWs: WebSocket | null = null
-let trafficRetry = 10
-let mihomoMemoryWs: WebSocket | null = null
-let memoryRetry = 10
-let mihomoLogsWs: WebSocket | null = null
-let logsRetry = 10
-let mihomoConnectionsWs: WebSocket | null = null
-let connectionsRetry = 10
-
 export const getAxios = async (force: boolean = false): Promise<AxiosInstance> => {
   if (axiosIns && !force) return axiosIns
 
@@ -66,13 +59,12 @@ export const mihomoRules = async (): Promise<IMihomoRulesInfo> => {
   return await instance.get('/rules')
 }
 
-export const mihomoProxiesWithProviders = async (): Promise<IMihomoProxies> => {
-  const [proxiesData, providersData] = await Promise.all([
-    mihomoProxies(),
-    mihomoProxyProviders()
-  ])
-
-  const merged: IMihomoProxies['proxies'] = {}
+function mergeProxies(
+  proxiesData: IMihomoProxies,
+  providersData: IMihomoProxyProviders
+): IMihomoProxies {
+  if (!proxiesData.proxies.GLOBAL) throw new Error('GLOBAL proxy not found')
+  const merged: IMihomoProxies['proxies'] = Object.create(null)
 
   for (const provider of Object.values(providersData.providers)) {
     if (provider.name === 'default' || provider.vehicleType === 'Compatible') continue
@@ -95,13 +87,46 @@ export const mihomoProxies = async (): Promise<IMihomoProxies> => {
   return proxies
 }
 
-export const mihomoGroups = async (): Promise<IMihomoMixedGroup[]> => {
+export async function mihomoGroupCount(): Promise<number> {
+  if ((await getControledMihomoConfig()).mode === 'direct') return 0
+  const { proxies } = await mihomoProxies()
+  const names = new Set(runtimeGroups.map((group) => group.name))
+  names.add('GLOBAL')
+  let count = 0
+  for (const name of names) {
+    const group = proxies[name]
+    if (group && 'all' in group && !group.hidden) count++
+  }
+  return count
+}
+
+export async function mihomoGroups(): Promise<IMihomoMixedGroup[]> {
+  return (await groupSnapshot())!.groups
+}
+
+// The renderer supplies its last revision. Unchanged polls skip JSON decoding,
+// group expansion and IPC cloning without keeping a second snapshot in main.
+export async function groupSnapshot(previous?: string): Promise<IGroupSnapshot | undefined> {
   const { mode = 'rule' } = await getControledMihomoConfig()
-  if (mode === 'direct') return []
-  const proxies = await mihomoProxiesWithProviders()
-  const runtime = await getRuntimeConfig()
+  if (mode === 'direct') return { revision: 'direct', groups: [] }
+  const instance = await getAxios()
+  const raw = (path: string): Promise<Buffer> =>
+    instance.get<Buffer, Buffer>(path, { responseType: 'arraybuffer' })
+  const [nodes, providers] = await Promise.all([raw('/proxies'), raw('/providers/proxies')])
+  const revision = createHash('sha256')
+    .update(mode)
+    .update(String(runtimeRevision))
+    .update(nodes)
+    .update(providers)
+    .digest('hex')
+  if (revision === previous) return
+  const proxies = mergeProxies(JSON.parse(nodes.toString()), JSON.parse(providers.toString()))
+  for (const node of Object.values(proxies.proxies)) {
+    node.history = node.history?.slice(-1) ?? []
+    node.extra = {}
+  }
   const groups: IMihomoMixedGroup[] = []
-  runtime?.['proxy-groups']?.forEach((group: { name: string; url?: string }) => {
+  runtimeGroups.forEach((group) => {
     const { name, url } = group
     if (proxies.proxies[name] && 'all' in proxies.proxies[name] && !proxies.proxies[name].hidden) {
       const newGroup = proxies.proxies[name]
@@ -119,9 +144,9 @@ export const mihomoGroups = async (): Promise<IMihomoMixedGroup[]> => {
   }
   if (mode === 'global') {
     const global = groups.findIndex((group) => group.name === 'GLOBAL')
-    groups.unshift(groups.splice(global, 1)[0])
+    if (global > 0) groups.unshift(groups.splice(global, 1)[0])
   }
-  return groups
+  return { revision, groups }
 }
 
 export const mihomoProxyProviders = async (): Promise<IMihomoProxyProviders> => {
@@ -214,182 +239,106 @@ export const mihomoUpgrade = async (): Promise<void> => {
   return await instance.post('/upgrade')
 }
 
-export const startMihomoTraffic = async (): Promise<void> => {
-  await mihomoTraffic()
+type Stream = 'traffic' | 'memory' | 'logs' | 'connections'
+let coreLevel: LogLevel | null = null
+const sockets = new Map<Stream, WebSocket>()
+const retries = new Map<Stream, NodeJS.Timeout>()
+const pendingLogs = new Recent<IMihomoLogInfo & { receivedAt: number }>(500)
+let flush: NodeJS.Timeout | undefined
+
+// A minimized window can report hidden. Only an explicit close to the tray
+// or destruction ends the main window's collection session.
+let collecting = false
+export function setWindowCollection(enabled: boolean): void {
+  collecting = enabled
+  syncStreams()
+  if (!enabled) mainWindow?.webContents.send('collectionPaused')
 }
 
-export const stopMihomoTraffic = (): void => {
-  if (mihomoTrafficWs) {
-    mihomoTrafficWs.removeAllListeners()
-    if (mihomoTrafficWs.readyState === WebSocket.OPEN) {
-      mihomoTrafficWs.close()
-    }
-    mihomoTrafficWs = null
-  }
+function flushLogs(): void {
+  if (!flush) return
+  clearTimeout(flush)
+  flush = undefined
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.webContents.send('mihomoLogs', pendingLogs.snapshot())
+  pendingLogs.clear()
 }
 
-const mihomoTraffic = async (): Promise<void> => {
-  mihomoTrafficWs = new WebSocket(`ws+unix:${mihomoIpcPath}:/traffic`)
-
-  mihomoTrafficWs.onmessage = async (e): Promise<void> => {
-    const data = e.data as string
-    const json = JSON.parse(data) as IMihomoTrafficInfo
-    trafficRetry = 10
-    try {
-      mainWindow?.webContents.send('mihomoTraffic', json)
+function receive(stream: Stream, data: string): void {
+  const value = JSON.parse(data)
+  switch (stream) {
+    case 'traffic':
+      if (collecting || process.platform === 'darwin')
+        mainWindow?.webContents.send('mihomoTraffic', value)
       if (process.platform !== 'linux') {
         tray?.setToolTip(
           '↑' +
-            `${calcTraffic(json.up)}/s`.padStart(9) +
+            `${calcTraffic(value.up)}/s`.padStart(9) +
             '\n↓' +
-            `${calcTraffic(json.down)}/s`.padStart(9)
+            `${calcTraffic(value.down)}/s`.padStart(9)
         )
       }
-      floatingWindow?.webContents.send('mihomoTraffic', json)
-    } catch {
-      // ignore
-    }
-  }
-
-  mihomoTrafficWs.onclose = (): void => {
-    if (trafficRetry) {
-      trafficRetry--
-      mihomoTraffic()
-    }
-  }
-
-  mihomoTrafficWs.onerror = (): void => {
-    if (mihomoTrafficWs) {
-      mihomoTrafficWs.close()
-      mihomoTrafficWs = null
-    }
+      floatingWindow?.webContents.send('mihomoTraffic', value)
+      break
+    case 'memory':
+      mainWindow?.webContents.send('mihomoMemory', value)
+      break
+    case 'connections':
+      mainWindow?.webContents.send('mihomoConnections', value)
+      break
+    case 'logs':
+      value.receivedAt = Date.now()
+      pendingLogs.push(value)
+      flush ??= setTimeout(flushLogs, 250)
   }
 }
 
-export const startMihomoMemory = async (): Promise<void> => {
-  await mihomoMemory()
-}
-
-export const stopMihomoMemory = (): void => {
-  if (mihomoMemoryWs) {
-    mihomoMemoryWs.removeAllListeners()
-    if (mihomoMemoryWs.readyState === WebSocket.OPEN) {
-      mihomoMemoryWs.close()
-    }
-    mihomoMemoryWs = null
+function subscribe(stream: Stream, enabled: boolean): void {
+  const current = sockets.get(stream)
+  if (!enabled || coreLevel === null) {
+    clearTimeout(retries.get(stream))
+    retries.delete(stream)
+    sockets.delete(stream)
+    // Keep the error handler attached while cancelling a CONNECTING socket.
+    current?.terminate()
+    if (stream === 'logs') flushLogs()
+    return
   }
-}
-
-const mihomoMemory = async (): Promise<void> => {
-  mihomoMemoryWs = new WebSocket(`ws+unix:${mihomoIpcPath}:/memory`)
-
-  mihomoMemoryWs.onmessage = (e): void => {
-    const data = e.data as string
-    memoryRetry = 10
+  if (current || retries.has(stream)) return
+  const path = stream === 'logs' ? 'logs?level=' + coreLevel : stream
+  const socket = new WebSocket(`ws+unix:${mihomoIpcPath}:/${path}`)
+  sockets.set(stream, socket)
+  socket.on('message', (data) => {
+    if (sockets.get(stream) !== socket) return
     try {
-      mainWindow?.webContents.send('mihomoMemory', JSON.parse(data) as IMihomoMemoryInfo)
+      receive(stream, data.toString())
     } catch {
-      // ignore
+      // Ignore malformed messages and windows closing during delivery.
     }
-  }
-
-  mihomoMemoryWs.onclose = (): void => {
-    if (memoryRetry) {
-      memoryRetry--
-      mihomoMemory()
-    }
-  }
-
-  mihomoMemoryWs.onerror = (): void => {
-    if (mihomoMemoryWs) {
-      mihomoMemoryWs.close()
-      mihomoMemoryWs = null
-    }
-  }
+  })
+  socket.on('error', () => socket.terminate())
+  socket.once('close', () => {
+    if (sockets.get(stream) !== socket) return
+    sockets.delete(stream)
+    retries.set(
+      stream,
+      setTimeout(() => {
+        retries.delete(stream)
+        syncStreams()
+      }, 2000)
+    )
+  })
 }
 
-export const startMihomoLogs = async (): Promise<void> => {
-  await mihomoLogs()
+export function syncStreams(): void {
+  const active = collecting
+  subscribe('traffic', active || process.platform !== 'linux' || !!floatingWindow?.isVisible())
+  subscribe('memory', active)
+  subscribe('logs', active)
+  subscribe('connections', active)
 }
 
-export const stopMihomoLogs = (): void => {
-  if (mihomoLogsWs) {
-    mihomoLogsWs.removeAllListeners()
-    if (mihomoLogsWs.readyState === WebSocket.OPEN) {
-      mihomoLogsWs.close()
-    }
-    mihomoLogsWs = null
-  }
-}
-
-const mihomoLogs = async (): Promise<void> => {
-  const { 'log-level': logLevel = 'info' } = await getControledMihomoConfig()
-
-  mihomoLogsWs = new WebSocket(`ws+unix:${mihomoIpcPath}:/logs?level=${logLevel}`)
-
-  mihomoLogsWs.onmessage = (e): void => {
-    const data = e.data as string
-    logsRetry = 10
-    try {
-      mainWindow?.webContents.send('mihomoLogs', JSON.parse(data) as IMihomoLogInfo)
-    } catch {
-      // ignore
-    }
-  }
-
-  mihomoLogsWs.onclose = (): void => {
-    if (logsRetry) {
-      logsRetry--
-      mihomoLogs()
-    }
-  }
-
-  mihomoLogsWs.onerror = (): void => {
-    if (mihomoLogsWs) {
-      mihomoLogsWs.close()
-      mihomoLogsWs = null
-    }
-  }
-}
-
-export const startMihomoConnections = async (): Promise<void> => {
-  await mihomoConnections()
-}
-
-export const stopMihomoConnections = (): void => {
-  if (mihomoConnectionsWs) {
-    mihomoConnectionsWs.removeAllListeners()
-    if (mihomoConnectionsWs.readyState === WebSocket.OPEN) {
-      mihomoConnectionsWs.close()
-    }
-    mihomoConnectionsWs = null
-  }
-}
-
-const mihomoConnections = async (): Promise<void> => {
-  mihomoConnectionsWs = new WebSocket(`ws+unix:${mihomoIpcPath}:/connections`)
-
-  mihomoConnectionsWs.onmessage = (e): void => {
-    const data = e.data as string
-    connectionsRetry = 10
-    try {
-      mainWindow?.webContents.send('mihomoConnections', JSON.parse(data) as IMihomoConnectionsInfo)
-    } catch {
-      // ignore
-    }
-  }
-
-  mihomoConnectionsWs.onclose = (): void => {
-    if (connectionsRetry) {
-      connectionsRetry--
-      mihomoConnections()
-    }
-  }
-
-  mihomoConnectionsWs.onerror = (): void => {
-    if (mihomoConnectionsWs) {
-      mihomoConnectionsWs.close()
-      mihomoConnectionsWs = null
-    }
-  }
+export function setStreamCore(level: LogLevel | null): void {
+  coreLevel = level
+  syncStreams()
 }

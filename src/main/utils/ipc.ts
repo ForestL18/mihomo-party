@@ -4,7 +4,8 @@ import {
   mihomoCloseAllConnections,
   mihomoCloseConnection,
   mihomoGroupDelay,
-  mihomoGroups,
+  groupSnapshot,
+  mihomoGroupCount,
   mihomoProxies,
   mihomoProxyDelay,
   mihomoProxyProviders,
@@ -51,8 +52,8 @@ import {
   stopSubStoreFrontendServer,
   stopSubStoreBackendServer,
   downloadSubStore,
-  subStoreFrontendPort,
-  subStorePort
+  ensureFrontendPort,
+  ensureBackendPort
 } from '../resolve/server'
 import { manualGrantCorePermition, quitWithoutCore, restartCore } from '../core/manager'
 import { triggerSysProxy } from '../sys/sysproxy'
@@ -66,7 +67,7 @@ import {
   setNativeTheme,
   setupFirewall
 } from '../sys/misc'
-import { getRuntimeConfig, getRuntimeConfigStr } from '../core/factory'
+import { getProviderSource, getRuntimeConfigStr } from '../core/factory'
 import { listWebdavBackups, webdavBackup, webdavDelete, webdavRestore } from '../resolve/backup'
 import { getInterfaces } from '../sys/interface'
 import { closeTrayIcon, copyEnv, showTrayIcon } from '../resolve/tray'
@@ -117,9 +118,17 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('mihomoVersion', ipcErrorWrapper(mihomoVersion))
   ipcMain.handle('mihomoCloseConnection', (_e, id) => ipcErrorWrapper(mihomoCloseConnection)(id))
   ipcMain.handle('mihomoCloseAllConnections', ipcErrorWrapper(mihomoCloseAllConnections))
+  ipcMain.handle(
+    'ruleCount',
+    ipcErrorWrapper(async () => (await mihomoRules()).rules.length)
+  )
+  ipcMain.handle('groupCount', ipcErrorWrapper(mihomoGroupCount))
   ipcMain.handle('mihomoRules', ipcErrorWrapper(mihomoRules))
   ipcMain.handle('mihomoProxies', ipcErrorWrapper(mihomoProxies))
-  ipcMain.handle('mihomoGroups', ipcErrorWrapper(mihomoGroups))
+  ipcMain.handle(
+    'mihomoGroups',
+    ipcErrorWrapper((_, revision) => groupSnapshot(revision))
+  )
   ipcMain.handle('mihomoProxyProviders', ipcErrorWrapper(mihomoProxyProviders))
   ipcMain.handle('mihomoUpdateProxyProviders', (_e, name) =>
     ipcErrorWrapper(mihomoUpdateProxyProviders)(name)
@@ -180,7 +189,10 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('getFilePath', (_e, ext) => getFilePath(ext))
   ipcMain.handle('readTextFile', (_e, filePath) => ipcErrorWrapper(readTextFile)(filePath))
   ipcMain.handle('getRuntimeConfigStr', ipcErrorWrapper(getRuntimeConfigStr))
-  ipcMain.handle('getRuntimeConfig', ipcErrorWrapper(getRuntimeConfig))
+  ipcMain.handle(
+    'getProviderSource',
+    ipcErrorWrapper((_, kind, name) => getProviderSource(kind, name))
+  )
   ipcMain.handle('downloadAndInstallUpdate', (_e, version) =>
     ipcErrorWrapper(downloadAndInstallUpdate)(version)
   )
@@ -204,8 +216,8 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('startSubStoreBackendServer', () => ipcErrorWrapper(startSubStoreBackendServer)())
   ipcMain.handle('stopSubStoreBackendServer', () => ipcErrorWrapper(stopSubStoreBackendServer)())
   ipcMain.handle('downloadSubStore', () => ipcErrorWrapper(downloadSubStore)())
-  ipcMain.handle('subStorePort', () => subStorePort)
-  ipcMain.handle('subStoreFrontendPort', () => subStoreFrontendPort)
+  ipcMain.handle('subStorePort', () => ensureBackendPort())
+  ipcMain.handle('subStoreFrontendPort', () => ensureFrontendPort())
   ipcMain.handle('subStoreSubs', () => ipcErrorWrapper(subStoreSubs)())
   ipcMain.handle('subStoreCollections', () => ipcErrorWrapper(subStoreCollections)())
   ipcMain.handle('getGistUrl', ipcErrorWrapper(getGistUrl))

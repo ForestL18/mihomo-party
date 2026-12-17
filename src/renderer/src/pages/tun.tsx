@@ -72,6 +72,7 @@ const Tun: React.FC = () => {
   return (
     <>
       <BasePage
+        keepWindow={changed || loading}
         title={t('tun.title')}
         header={
           changed && (

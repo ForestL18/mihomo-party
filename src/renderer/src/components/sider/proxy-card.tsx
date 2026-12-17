@@ -20,7 +20,7 @@ const ProxyCard: React.FC<Props> = (props) => {
   const location = useLocation()
   const navigate = useNavigate()
   const match = location.pathname.includes('/proxies')
-  const { groups = [] } = useGroups()
+  const { count } = useGroups()
   const {
     attributes,
     listeners,
@@ -97,7 +97,7 @@ const ProxyCard: React.FC<Props> = (props) => {
               variant="bordered"
               className="mr-2 mt-2"
             >
-              {groups.length}
+              {count}
             </Chip>
           </div>
         </CardBody>

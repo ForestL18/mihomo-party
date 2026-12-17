@@ -36,12 +36,13 @@ async function getLatestAlphaVersion() {
     const response = await fetch(MIHOMO_ALPHA_VERSION_URL, {
       method: 'GET'
     })
-    let v = await response.text()
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.url}`)
+    const v = await response.text()
     MIHOMO_ALPHA_VERSION = v.trim() // Trim to remove extra whitespaces
     console.log(`Latest alpha version: ${MIHOMO_ALPHA_VERSION}`)
   } catch (error) {
     console.error('Error fetching latest alpha version:', error.message)
-    process.exit(1)
+    throw error
   }
 }
 
@@ -67,12 +68,13 @@ async function getLatestReleaseVersion() {
     const response = await fetch(MIHOMO_VERSION_URL, {
       method: 'GET'
     })
-    let v = await response.text()
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.url}`)
+    const v = await response.text()
     MIHOMO_VERSION = v.trim() // Trim to remove extra whitespaces
     console.log(`Latest release version: ${MIHOMO_VERSION}`)
   } catch (error) {
     console.error('Error fetching latest release version:', error.message)
-    process.exit(1)
+    throw error
   }
 }
 
@@ -195,8 +197,7 @@ async function resolveSidecar(binInfo) {
       })
     }
   } catch (err) {
-    // 需要删除文件
-    fs.rmSync(sidecarPath)
+    fs.rmSync(sidecarPath, { force: true })
     throw err
   } finally {
     fs.rmSync(tempDir, { recursive: true })
@@ -230,10 +231,19 @@ async function downloadFile(url, path) {
     method: 'GET',
     headers: { 'Content-Type': 'application/octet-stream' }
   })
-  const buffer = await response.arrayBuffer()
-  fs.writeFileSync(path, new Uint8Array(buffer))
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${url}`)
+  const buffer = new Uint8Array(await response.arrayBuffer())
+  fs.writeFileSync(path, buffer)
 
   console.log(`[INFO]: download finished "${url}"`)
+}
+
+const resolveMihomoHelper = async () => {
+  await resolveResource({
+    file: 'mihomo-helper.exe',
+    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.1.0/mihomo-helper-windows-${arch}.exe`
+  })
+  // fs.rmSync(path.join(cwd, 'extra', 'files', 'mihomo-helper.exe'), { force: true })
 }
 
 const resolveMmdb = () =>
@@ -338,11 +348,10 @@ const resolveSubstoreFrontend = async () => {
 const resolveFont = async () => {
   const targetPath = path.join(cwd, 'src', 'renderer', 'src', 'assets', 'NotoColorEmoji.ttf')
 
-  if (fs.existsSync(targetPath)) {
-    return
-  }
+  if (fs.existsSync(targetPath)) return
+
   await downloadFile(
-    'https://github.com/googlefonts/noto-emoji/raw/main/fonts/NotoColorEmoji.ttf',
+    'https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/NotoColorEmoji.ttf',
     targetPath
   )
 
@@ -379,6 +388,12 @@ const tasks = [
   {
     name: 'sysproxy',
     func: resolveSysproxy,
+    retry: 5,
+    winOnly: true
+  },
+  {
+    name: 'mihomo-helper',
+    func: resolveMihomoHelper,
     retry: 5,
     winOnly: true
   },
@@ -428,15 +443,15 @@ async function runTask() {
 
   for (let i = 0; i < task.retry; i++) {
     try {
+      console.log(`[prepare] ${task.name} (${i + 1}/${task.retry})`)
       await task.func()
       break
     } catch (err) {
-      console.error(`[ERROR]: task::${task.name} try ${i} ==`, err.message)
+      console.error(`[prepare] ${task.name} failed:`, err.message, err.cause?.message ?? '')
       if (i === task.retry - 1) throw err
     }
   }
   return runTask()
 }
 
-runTask()
-runTask()
+await Promise.all([runTask(), runTask()])

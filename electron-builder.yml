@@ -4,6 +4,7 @@ directories:
   buildResources: build
 files:
   - '!**/.vscode/*'
+  - '!**/*.map'
   - '!src/*'
   - '!aur/*'
   - '!images/*'
@@ -24,6 +25,7 @@ protocols:
     - 'clash'
     - 'mihomo'
 win:
+  electronLanguages: [zh-CN, en-US]
   target:
     - nsis
     - 7z

@@ -113,6 +113,7 @@ const Sysproxy: React.FC = () => {
 
   return (
     <BasePage
+      keepWindow={changed}
       title={t('sysproxy.title')}
       header={
         changed && (

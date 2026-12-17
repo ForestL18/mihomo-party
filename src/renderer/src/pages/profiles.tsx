@@ -204,6 +204,7 @@ const Profiles: React.FC = () => {
 
   return (
     <BasePage
+      keepWindow={!!url || importing || updating || subStoreImporting}
       ref={pageRef}
       title={t('profiles.title')}
       header={

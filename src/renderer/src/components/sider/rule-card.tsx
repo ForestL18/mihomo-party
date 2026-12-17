@@ -20,7 +20,7 @@ const RuleCard: React.FC<Props> = (props) => {
   const location = useLocation()
   const navigate = useNavigate()
   const match = location.pathname.includes('/rules')
-  const { rules } = useRules()
+  const { count } = useRules()
   const {
     attributes,
     listeners,
@@ -98,7 +98,7 @@ const RuleCard: React.FC<Props> = (props) => {
               variant="bordered"
               className="mr-2 mt-2"
             >
-              {rules?.rules?.length ?? 0}
+              {count}
             </Chip>
           </div>
         </CardBody>

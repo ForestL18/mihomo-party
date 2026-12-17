@@ -1,7 +1,7 @@
 import {
   mihomoProxyProviders,
   mihomoUpdateProxyProviders,
-  getRuntimeConfig
+  getProviderSource
 } from '@renderer/utils/ipc'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import Viewer from './viewer'
@@ -29,8 +29,7 @@ const ProxyProvider: React.FC = () => {
     if (showDetails.title) {
       const fetchProviderPath = async (name: string): Promise<void> => {
         try {
-          const providers= await getRuntimeConfig()
-          const provider = providers['proxy-providers'][name]
+          const provider = await getProviderSource('proxy-providers', name)
           if (provider) {
             setShowDetails((prev) => ({
               ...prev,
@@ -50,7 +49,7 @@ const ProxyProvider: React.FC = () => {
   const providers = useMemo(() => {
     if (!data) return []
     return Object.values(data.providers)
-      .map(provider => {
+      .map((provider) => {
         if (provider.vehicleType === 'Inline' || provider.vehicleType === 'File') {
           return {
             ...provider,
@@ -60,8 +59,8 @@ const ProxyProvider: React.FC = () => {
         return provider
       })
 
-      .filter(provider => provider.vehicleType !== 'Compatible')
-      /*
+      .filter((provider) => provider.vehicleType !== 'Compatible')
+    /*
       .sort((a, b) => {
         if (a.vehicleType === 'File' && b.vehicleType !== 'File') {
           return -1
@@ -105,7 +104,9 @@ const ProxyProvider: React.FC = () => {
           type={showDetails.type}
           title={showDetails.title}
           privderType={showDetails.privderType}
-          onClose={() => setShowDetails({ show: false, path: '', type: '', title: '', privderType: '' })}
+          onClose={() =>
+            setShowDetails({ show: false, path: '', type: '', title: '', privderType: '' })
+          }
         />
       )}
       <SettingItem title={t('resources.proxyProviders.title')} divider>
@@ -139,14 +140,16 @@ const ProxyProvider: React.FC = () => {
               </Button> */}
               <Button
                 isIconOnly
-                title={provider.vehicleType == 'File' ? t('common.editor.edit') : t('common.viewer.view')}
+                title={
+                  provider.vehicleType == 'File' ? t('common.editor.edit') : t('common.viewer.view')
+                }
                 className="ml-2"
                 size="sm"
                 onPress={() => {
                   setShowDetails({
                     show: false,
                     privderType: 'proxy-providers',
-                    path: provider.name,  // provider.path don't exist in the core, so we use provider.name as a placeholder, useEffect() will fetch the path
+                    path: provider.name, // provider.path don't exist in the core, so we use provider.name as a placeholder, useEffect() will fetch the path
                     type: provider.vehicleType,
                     title: provider.name
                   })

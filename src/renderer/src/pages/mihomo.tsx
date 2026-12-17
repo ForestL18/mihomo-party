@@ -35,7 +35,8 @@ const Mihomo: React.FC = () => {
     disableSystemCA,
     skipSystemIpv6Check,
     skipSafePathCheck,
-    safePaths = '' } = appConfig || {}
+    safePaths = ''
+  } = appConfig || {}
   const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
   const {
     ipv6,
@@ -93,7 +94,7 @@ const Mihomo: React.FC = () => {
   return (
     <>
       {lanOpen && <InterfaceModal onClose={() => setLanOpen(false)} />}
-      <BasePage title={t('mihomo.title')}>
+      <BasePage keepWindow={upgrading} title={t('mihomo.title')}>
         <SettingCard>
           <SettingItem
             title={t('mihomo.coreVersion')}
@@ -151,6 +152,7 @@ const Mihomo: React.FC = () => {
             <div className="flex">
               {mixedPortInput !== mixedPort && (
                 <Button
+                  data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
@@ -183,6 +185,7 @@ const Mihomo: React.FC = () => {
             <div className="flex">
               {socksPortInput !== socksPort && (
                 <Button
+                  data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
@@ -211,6 +214,7 @@ const Mihomo: React.FC = () => {
             <div className="flex">
               {httpPortInput !== httpPort && (
                 <Button
+                  data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
@@ -240,6 +244,7 @@ const Mihomo: React.FC = () => {
               <div className="flex">
                 {redirPortInput !== redirPort && (
                   <Button
+                    data-keep-window
                     size="sm"
                     color="primary"
                     className="mr-2"
@@ -270,6 +275,7 @@ const Mihomo: React.FC = () => {
               <div className="flex">
                 {tproxyPortInput !== tproxyPort && (
                   <Button
+                    data-keep-window
                     size="sm"
                     color="primary"
                     className="mr-2"
@@ -299,6 +305,7 @@ const Mihomo: React.FC = () => {
             <div className="flex">
               {externalControllerInput !== externalController && (
                 <Button
+                  data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
@@ -326,6 +333,7 @@ const Mihomo: React.FC = () => {
             <div className="flex">
               {secretInput !== secret && (
                 <Button
+                  data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
@@ -386,6 +394,7 @@ const Mihomo: React.FC = () => {
               <SettingItem title={t('mihomo.allowedIpSegments')}>
                 {lanAllowedIpsInput.join('') !== lanAllowedIps.join('') && (
                   <Button
+                    data-keep-window
                     size="sm"
                     color="primary"
                     onPress={() => {
@@ -436,6 +445,7 @@ const Mihomo: React.FC = () => {
               <SettingItem title={t('mihomo.disallowedIpSegments')}>
                 {lanDisallowedIpsInput.join('') !== lanDisallowedIps.join('') && (
                   <Button
+                    data-keep-window
                     size="sm"
                     color="primary"
                     onPress={() => {
@@ -490,6 +500,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.userVerification')}>
             {authenticationInput.join('') !== authentication.join('') && (
               <Button
+                data-keep-window
                 size="sm"
                 color="primary"
                 onPress={() => {
@@ -565,6 +576,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.skipAuthPrefixes')}>
             {skipAuthPrefixesInput.join('') !== skipAuthPrefixes.join('') && (
               <Button
+                data-keep-window
                 size="sm"
                 color="primary"
                 onPress={() => {
@@ -700,6 +712,7 @@ const Mihomo: React.FC = () => {
             <div className="flex w-[70%]">
               {safePathsInput !== safePaths && (
                 <Button
+                  data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"

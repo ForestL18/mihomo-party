@@ -29,8 +29,8 @@ export async function mihomoProxies(): Promise<IMihomoProxies> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('mihomoProxies'))
 }
 
-export async function mihomoGroups(): Promise<IMihomoMixedGroup[]> {
-  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('mihomoGroups'))
+export async function mihomoGroups(revision?: string): Promise<IGroupSnapshot | undefined> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('mihomoGroups', revision))
 }
 
 export async function mihomoProxyProviders(): Promise<IMihomoProxyProviders> {
@@ -71,8 +71,14 @@ export async function mihomoUpgrade(): Promise<void> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('mihomoUpgrade'))
 }
 
-export async function mihomoProxyDelay(proxy: string, url?: string, providerName?: string): Promise<IMihomoDelay> {
-  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('mihomoProxyDelay', proxy, url, providerName))
+export async function mihomoProxyDelay(
+  proxy: string,
+  url?: string,
+  providerName?: string
+): Promise<IMihomoDelay> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('mihomoProxyDelay', proxy, url, providerName)
+  )
 }
 
 export async function mihomoGroupDelay(group: string, url?: string): Promise<IMihomoGroupDelay> {
@@ -227,8 +233,19 @@ export async function getRuntimeConfigStr(): Promise<string> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getRuntimeConfigStr'))
 }
 
-export async function getRuntimeConfig(): Promise<IMihomoConfig> {
-  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getRuntimeConfig'))
+export async function getProviderSource(
+  kind: 'proxy-providers' | 'rule-providers',
+  name: string
+): Promise<{ path?: string; url: string } | undefined> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getProviderSource', kind, name))
+}
+
+export async function groupCount(): Promise<number> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('groupCount'))
+}
+
+export async function ruleCount(): Promise<number> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('ruleCount'))
 }
 
 export async function checkUpdate(): Promise<IAppVersion | undefined> {

@@ -1,30 +1,30 @@
+import { usePageData } from './use-page-data'
 import React, { createContext, useContext, ReactNode } from 'react'
-import useSWR from 'swr'
-import { mihomoRules } from '@renderer/utils/ipc'
+import { mihomoRules, ruleCount } from '@renderer/utils/ipc'
 
 interface RulesContextType {
   rules: IMihomoRulesInfo | undefined
+  count: number
   mutate: () => void
 }
 
 const RulesContext = createContext<RulesContextType | undefined>(undefined)
 
 export const RulesProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { data: rules, mutate } = useSWR<IMihomoRulesInfo>('mihomoRules', mihomoRules, {
-    errorRetryInterval: 200,
-    errorRetryCount: 10
-  })
-
-  React.useEffect(() => {
-    window.electron.ipcRenderer.on('rulesUpdated', () => {
-      mutate()
-    })
-    return (): void => {
-      window.electron.ipcRenderer.removeAllListeners('rulesUpdated')
+  const { detail, count, mutate } = usePageData<IMihomoRulesInfo>(
+    '/rules',
+    'rulesUpdated',
+    ruleCount,
+    async () => {
+      const detail = await mihomoRules()
+      return { count: detail.rules.length, detail }
     }
-  }, [])
-
-  return <RulesContext.Provider value={{ rules, mutate }}>{children}</RulesContext.Provider>
+  )
+  return (
+    <RulesContext.Provider value={{ rules: detail, count, mutate }}>
+      {children}
+    </RulesContext.Provider>
+  )
 }
 
 export const useRules = (): RulesContextType => {

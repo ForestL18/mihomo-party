@@ -171,6 +171,11 @@ interface IMihomoProxies {
   proxies: Record<string, IMihomoProxy | IMihomoGroup>
 }
 
+interface IGroupSnapshot {
+  revision: string
+  groups: IMihomoMixedGroup[]
+}
+
 interface IMihomoMixedGroup extends IMihomoGroup {
   all: (IMihomoProxy | IMihomoGroup)[]
 }
@@ -257,6 +262,12 @@ interface IAppConfig {
   subStoreBackendSyncCron?: string
   subStoreBackendDownloadCron?: string
   subStoreBackendUploadCron?: string
+  deferSubStore?: boolean
+  coreMemoryMiB?: number
+  disableHardwareAcceleration?: boolean
+  trimIdleWorkingSet?: boolean
+  nativeLightMode?: boolean
+  releaseIdleWindow?: boolean
   autoQuitWithoutCore?: boolean
   autoQuitWithoutCoreDelay?: number
   useCustomSubStore?: boolean

@@ -25,8 +25,9 @@ export async function startMonitor(detached = false): Promise<void> {
   child = spawn(path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe'), [], {
     cwd: path.join(resourcesFilesDir(), 'TrafficMonitor'),
     detached: detached,
-    stdio: detached ? 'ignore' : undefined
+    stdio: 'ignore'
   })
+  child.once('error', (error) => console.warn('Traffic monitor unavailable', error.message))
   if (detached) {
     if (child && child.pid) {
       await writeFile(path.join(dataDir(), 'monitor.pid'), child.pid.toString())

@@ -11,6 +11,7 @@ interface Props {
   header?: React.ReactNode
   children?: React.ReactNode
   contentClassName?: string
+  keepWindow?: boolean
 }
 let saveOnTop = false
 
@@ -44,7 +45,11 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
   })
 
   return (
-    <div ref={contentRef} className="w-full h-full">
+    <div
+      data-keep-window={props.keepWindow || undefined}
+      ref={contentRef}
+      className="w-full h-full"
+    >
       <div className="sticky top-0 z-40 h-[49px] w-full bg-background">
         <div className="app-drag p-2 flex justify-between h-[48px]">
           <div className="title h-full text-lg leading-[32px]">{props.title}</div>

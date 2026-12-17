@@ -25,7 +25,7 @@ const Rules: React.FC = () => {
   }, [rules, filter])
 
   return (
-    <BasePage title={t('rules.title')}>
+    <BasePage keepWindow={!!filter} title={t('rules.title')}>
       <div className="sticky top-0 z-40">
         <div className="flex p-2">
           <Input

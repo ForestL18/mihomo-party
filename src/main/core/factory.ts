@@ -15,14 +15,22 @@ import {
   overridePath
 } from '../utils/dirs'
 import yaml from 'yaml'
-import { copyFile, mkdir, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'fs/promises'
 import { deepMerge } from '../utils/merge'
 import vm from 'vm'
 import { existsSync, writeFileSync } from 'fs'
 import path from 'path'
 
-let runtimeConfigStr: string
-let runtimeConfig: IMihomoConfig
+type ProviderSource = { path?: string; url?: string }
+type ProviderKind = 'proxy-providers' | 'rule-providers'
+type GroupSource = { name: string; url?: string }
+
+// Retain only the metadata needed for the group list and resource viewer.
+// The generated YAML on disk remains the source for export and inspection.
+export let runtimeGroups: GroupSource[] = []
+const sources = new Map<ProviderKind, Map<string, ProviderSource>>()
+let runtimePath: string
+export let runtimeRevision = 0
 
 export async function generateProfile(): Promise<void> {
   const { current } = await getProfileConfig()
@@ -35,15 +43,38 @@ export async function generateProfile(): Promise<void> {
   if (['info', 'debug'].includes(profile['log-level']) === false) {
     profile['log-level'] = 'info'
   }
-  runtimeConfig = profile
-  runtimeConfigStr = yaml.stringify(profile)
   if (diffWorkDir) {
     await prepareProfileWorkDir(current)
   }
-  await writeFile(
-    diffWorkDir ? mihomoWorkConfigPath(current) : mihomoWorkConfigPath('work'),
-    runtimeConfigStr
+  const target = diffWorkDir ? mihomoWorkConfigPath(current) : mihomoWorkConfigPath('work')
+  await writeFile(target, yaml.stringify(profile))
+  rememberProfile(profile, target)
+}
+
+export async function restoreRuntimeConfig(): Promise<void> {
+  const { current } = await getProfileConfig()
+  const { diffWorkDir } = await getAppConfig()
+  const target = mihomoWorkConfigPath(diffWorkDir ? current : 'work')
+  rememberProfile(
+    yaml.parse(await readFile(target, 'utf8'), { merge: true, maxAliasCount: 3000 }),
+    target
   )
+}
+
+function rememberProfile(profile: IMihomoConfig, target: string): void {
+  runtimeGroups = (profile['proxy-groups'] ?? []).map(({ name, url }: GroupSource) => ({
+    name,
+    url
+  }))
+  for (const kind of ['proxy-providers', 'rule-providers'] as const) {
+    const providers = new Map<string, ProviderSource>()
+    for (const [name, value] of Object.entries<ProviderSource>(profile[kind] ?? {})) {
+      if (value) providers.set(name, { path: value.path, url: value.url })
+    }
+    sources.set(kind, providers)
+  }
+  runtimePath = target
+  runtimeRevision++
 }
 
 async function prepareProfileWorkDir(current: string | undefined): Promise<void> {
@@ -135,9 +166,12 @@ function runOverrideScript(
 }
 
 export async function getRuntimeConfigStr(): Promise<string> {
-  return runtimeConfigStr
+  return readFile(runtimePath, 'utf8')
 }
 
-export async function getRuntimeConfig(): Promise<IMihomoConfig> {
-  return runtimeConfig
+export async function getProviderSource(
+  kind: ProviderKind,
+  name: string
+): Promise<ProviderSource | undefined> {
+  return sources.get(kind)?.get(name)
 }

@@ -27,7 +27,7 @@ const SubStore: React.FC = () => {
     setFrontendPort(await subStoreFrontendPort())
   }
   useEffect(() => {
-    getPort()
+    getPort().catch((error) => alert(error))
   }, [useCustomSubStore])
 
   if (!useCustomSubStore && !backendPort) return null
@@ -35,6 +35,7 @@ const SubStore: React.FC = () => {
   return (
     <>
       <BasePage
+        keepWindow={isUpdating}
         title={t('substore.title')}
         header={
           <div className="flex gap-2">

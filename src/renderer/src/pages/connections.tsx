@@ -1,6 +1,7 @@
+import { clearClosed, connectionStore } from '@renderer/utils/live-history'
 import BasePage from '@renderer/components/base/base-page'
 import { mihomoCloseAllConnections, mihomoCloseConnection } from '@renderer/utils/ipc'
-import { Key, useEffect, useMemo, useState } from 'react'
+import { Key, useSyncExternalStore, useMemo, useState } from 'react'
 import { Badge, Button, Divider, Input, Select, SelectItem, Tab, Tabs } from '@heroui/react'
 import { calcTraffic } from '@renderer/utils/calc'
 import ConnectionItem from '@renderer/components/connections/connection-item'
@@ -13,23 +14,21 @@ import { HiSortAscending, HiSortDescending } from 'react-icons/hi'
 import { includesIgnoreCase } from '@renderer/utils/includes'
 import { useTranslation } from 'react-i18next'
 
-let cachedConnections: IMihomoConnectionDetail[] = []
-
 const Connections: React.FC = () => {
   const { t } = useTranslation()
   const [filter, setFilter] = useState('')
   const { appConfig, patchAppConfig } = useAppConfig()
   const { connectionDirection = 'asc', connectionOrderBy = 'time' } = appConfig || {}
-  const [connectionsInfo, setConnectionsInfo] = useState<IMihomoConnectionsInfo>()
-  const [allConnections, setAllConnections] = useState<IMihomoConnectionDetail[]>(cachedConnections)
-  const [activeConnections, setActiveConnections] = useState<IMihomoConnectionDetail[]>([])
-  const [closedConnections, setClosedConnections] = useState<IMihomoConnectionDetail[]>([])
+  const { connectionsInfo, activeConnections, closedConnections } = useSyncExternalStore(
+    connectionStore.subscribe,
+    connectionStore.read
+  )
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false)
   const [selected, setSelected] = useState<IMihomoConnectionDetail>()
-  const [tab, setTab] = useState('active')
+  const [tab, setTab] = useState(() => localStorage.getItem('connectionsTab') || 'active')
 
   const filteredConnections = useMemo(() => {
-    const connections = tab === 'active' ? activeConnections : closedConnections
+    const connections = (tab === 'active' ? activeConnections : closedConnections).slice()
     if (connectionOrderBy) {
       connections.sort((a, b) => {
         if (connectionDirection === 'asc') {
@@ -66,84 +65,19 @@ const Connections: React.FC = () => {
       const raw = JSON.stringify(connection)
       return includesIgnoreCase(raw, filter)
     })
-  }, [activeConnections, closedConnections, filter, connectionDirection, connectionOrderBy])
+  }, [tab, activeConnections, closedConnections, filter, connectionDirection, connectionOrderBy])
 
   const closeAllConnections = (): void => {
-    tab === 'active' ? mihomoCloseAllConnections() : trashAllClosedConnection()
+    tab === 'active' ? mihomoCloseAllConnections() : clearClosed()
   }
 
   const closeConnection = (id: string): void => {
-    tab === 'active' ? mihomoCloseConnection(id) : trashClosedConnection(id)
+    tab === 'active' ? mihomoCloseConnection(id) : clearClosed(id)
   }
-
-  const trashAllClosedConnection = (): void => {
-    const trashIds = closedConnections.map((conn) => conn.id)
-    setAllConnections((allConns) => allConns.filter((conn) => !trashIds.includes(conn.id)))
-    setClosedConnections([])
-
-    cachedConnections = allConnections
-  }
-
-  const trashClosedConnection = (id: string): void => {
-    setAllConnections((allConns) => allConns.filter((conn) => conn.id != id))
-    setClosedConnections((closedConns) => closedConns.filter((conn) => conn.id != id))
-
-    cachedConnections = allConnections
-  }
-
-  useEffect(() => {
-    window.electron.ipcRenderer.on('mihomoConnections', (_e, info: IMihomoConnectionsInfo) => {
-      setConnectionsInfo(info)
-
-      if (!info.connections) return
-      const seenIds = new Set<string>()
-      const allConns: IMihomoConnectionDetail[] = []
-      for (const conn of [...activeConnections, ...allConnections]) {
-        if (!seenIds.has(conn.id)) {
-          seenIds.add(conn.id)
-          allConns.push(conn)
-        }
-      }
-
-      const activeConns = info.connections.map((conn) => {
-        const preConn = activeConnections.find((c) => c.id === conn.id)
-        const downloadSpeed = preConn ? conn.download - preConn.download : 0
-        const uploadSpeed = preConn ? conn.upload - preConn.upload : 0
-        return {
-          ...conn,
-          isActive: true,
-          downloadSpeed: downloadSpeed,
-          uploadSpeed: uploadSpeed
-        }
-      })
-      const activeIds = new Set(activeConns.map((c) => c.id))
-      const closedConns = allConns
-        .filter((c) => !activeIds.has(c.id))
-        .map(
-        (conn) => {
-          return {
-            ...conn,
-            isActive: false,
-            downloadSpeed: 0,
-            uploadSpeed: 0
-          }
-        }
-      )
-
-      setActiveConnections(activeConns)
-      setClosedConnections(closedConns)
-      setAllConnections(allConns.slice(-(activeConns.length + 200)))
-
-      cachedConnections = allConnections
-    })
-
-    return (): void => {
-      window.electron.ipcRenderer.removeAllListeners('mihomoConnections')
-    }
-  }, [allConnections, activeConnections, closedConnections])
 
   return (
     <BasePage
+      keepWindow={!!filter}
       title={t('connections.title')}
       header={
         <div className="flex">
@@ -196,7 +130,8 @@ const Connections: React.FC = () => {
             variant="underlined"
             className="w-fit h-[32px]"
             onSelectionChange={(key: Key) => {
-              setTab(key as string)
+              localStorage.setItem('connectionsTab', String(key))
+              setTab(String(key))
             }}
           >
             <Tab

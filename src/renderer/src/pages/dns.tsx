@@ -134,6 +134,7 @@ const DNS: React.FC = () => {
 
   return (
     <BasePage
+      keepWindow={changed}
       title={t('dns.title')}
       header={
         changed && (

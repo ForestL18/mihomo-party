@@ -62,6 +62,14 @@ const SubStoreConfig: React.FC = () => {
       </SettingItem>
       {useSubStore && (
         <>
+          <SettingItem title={t('substore.defer')} help={t('substore.deferTooltip')} divider>
+            <Switch
+              size="sm"
+              aria-label={t('substore.defer')}
+              isSelected={appConfig?.deferSubStore === true}
+              onValueChange={(value) => patchAppConfig({ deferSubStore: value })}
+            />
+          </SettingItem>
           <SettingItem title={t('substore.allowLan')} divider>
             <Switch
               size="sm"
@@ -132,6 +140,7 @@ const SubStoreConfig: React.FC = () => {
                 <div className="flex w-[60%] gap-2">
                   {subStoreBackendSyncCronValue !== subStoreBackendSyncCron && (
                     <Button
+                      data-keep-window
                       size="sm"
                       color="primary"
                       onPress={async () => {
@@ -165,6 +174,7 @@ const SubStoreConfig: React.FC = () => {
                 <div className="flex w-[60%] gap-2">
                   {subStoreBackendDownloadCronValue !== subStoreBackendDownloadCron && (
                     <Button
+                      data-keep-window
                       size="sm"
                       color="primary"
                       onPress={async () => {
@@ -198,6 +208,7 @@ const SubStoreConfig: React.FC = () => {
                 <div className="flex w-[60%] gap-2">
                   {subStoreBackendUploadCronValue !== subStoreBackendUploadCron && (
                     <Button
+                      data-keep-window
                       size="sm"
                       color="primary"
                       onPress={async () => {

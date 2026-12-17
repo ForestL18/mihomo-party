@@ -1,7 +1,8 @@
+import { lightDelaySeconds } from '../../../../shared/light-delay'
 import React, { useEffect, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
-import { Button, Input, Select, SelectItem, Switch, Tab, Tabs, Tooltip } from '@heroui/react'
+import { Button, Input, Select, SelectItem, Switch, Tab, Tabs } from '@heroui/react'
 import { BiCopy, BiSolidFileImport } from 'react-icons/bi'
 import useSWR from 'swr'
 import {
@@ -26,7 +27,7 @@ import { useAppConfig } from '@renderer/hooks/use-app-config'
 import debounce from '@renderer/utils/debounce'
 import { platform } from '@renderer/utils/init'
 import { useTheme } from 'next-themes'
-import { IoIosHelpCircle, IoMdCloudDownload } from 'react-icons/io'
+import { IoMdCloudDownload } from 'react-icons/io'
 import { MdEditDocument } from 'react-icons/md'
 import CSSEditorModal from './css-editor-modal'
 import { useTranslation } from 'react-i18next'
@@ -35,6 +36,7 @@ const GeneralConfig: React.FC = () => {
   const { t, i18n } = useTranslation()
   const { data: enable = false, mutate: mutateEnable } = useSWR('checkAutoRun', checkAutoRun)
   const { appConfig, patchAppConfig } = useAppConfig()
+  const [delayDraft, setDelayDraft] = useState<string>()
   const [customThemes, setCustomThemes] = useState<{ key: string; label: string }[]>()
   const [openCSSEditor, setOpenCSSEditor] = useState(false)
   const [fetching, setFetching] = useState(false)
@@ -49,6 +51,7 @@ const GeneralConfig: React.FC = () => {
     showFloatingWindow: showFloating = false,
     spinFloatingIcon = true,
     useWindowFrame = false,
+    releaseIdleWindow = true,
     autoQuitWithoutCore = false,
     autoQuitWithoutCoreDelay = 60,
     customTheme = 'default.css',
@@ -132,22 +135,51 @@ const GeneralConfig: React.FC = () => {
             }}
           />
         </SettingItem>
+        {platform === 'win32' &&
+          (['disableHardwareAcceleration', 'trimIdleWorkingSet', 'nativeLightMode'] as const).map(
+            (key) => (
+              <SettingItem
+                key={key}
+                title={t('settings.' + key)}
+                help={t('settings.' + key + 'Tooltip')}
+                divider
+              >
+                <Switch
+                  size="sm"
+                  aria-label={t('settings.' + key)}
+                  isSelected={appConfig?.[key] === true}
+                  onValueChange={(value) => patchAppConfig({ [key]: value })}
+                />
+              </SettingItem>
+            )
+          )}
+        <SettingItem
+          title={t('settings.releaseIdleWindow')}
+          help={t('settings.releaseIdleWindowTooltip')}
+          divider
+        >
+          <Switch
+            size="sm"
+            aria-label={t('settings.releaseIdleWindow')}
+            isDisabled={platform === 'darwin' && showTraffic}
+            isSelected={
+              releaseIdleWindow && !autoQuitWithoutCore && !(platform === 'darwin' && showTraffic)
+            }
+            onValueChange={(v) =>
+              patchAppConfig({ releaseIdleWindow: v, autoQuitWithoutCore: false })
+            }
+          />
+        </SettingItem>
         <SettingItem
           title={t('settings.autoQuitWithoutCore')}
-          actions={
-            <Tooltip content={t('settings.autoQuitWithoutCoreTooltip')}>
-              <Button isIconOnly size="sm" variant="light">
-                <IoIosHelpCircle className="text-lg" />
-              </Button>
-            </Tooltip>
-          }
+          help={t('settings.autoQuitWithoutCoreTooltip')}
           divider
         >
           <Switch
             size="sm"
             isSelected={autoQuitWithoutCore}
             onValueChange={(v) => {
-              patchAppConfig({ autoQuitWithoutCore: v })
+              patchAppConfig({ autoQuitWithoutCore: v, releaseIdleWindow: false })
             }}
           />
         </SettingItem>
@@ -156,14 +188,23 @@ const GeneralConfig: React.FC = () => {
             <Input
               size="sm"
               className="w-[100px]"
-              type="number"
+              type="text"
+              inputMode="numeric"
+              aria-label={t('settings.autoQuitWithoutCoreDelay')}
               endContent={t('common.seconds')}
-              value={autoQuitWithoutCoreDelay.toString()}
-              onValueChange={async (v: string) => {
-                let num = parseInt(v)
-                if (isNaN(num)) num = 5
-                if (num < 5) num = 5
-                await patchAppConfig({ autoQuitWithoutCoreDelay: num })
+              value={delayDraft ?? String(lightDelaySeconds(autoQuitWithoutCoreDelay))}
+              onValueChange={(value) => {
+                if (/^\d*$/.test(value)) setDelayDraft(value)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              }}
+              onBlur={(event) => {
+                const delay = lightDelaySeconds(Number(event.currentTarget.value))
+                setDelayDraft(undefined)
+                if (delay !== autoQuitWithoutCoreDelay) {
+                  void patchAppConfig({ autoQuitWithoutCoreDelay: delay })
+                }
               }}
             />
           </SettingItem>

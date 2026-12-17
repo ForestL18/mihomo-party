@@ -1,13 +1,12 @@
 import React, { useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
-import { Button, Input, Select, SelectItem, Switch, Tooltip } from '@heroui/react'
+import { Button, Input, Select, SelectItem, Switch } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import debounce from '@renderer/utils/debounce'
 import { getGistUrl, patchControledMihomoConfig, restartCore } from '@renderer/utils/ipc'
 import { MdDeleteForever } from 'react-icons/md'
 import { BiCopy } from 'react-icons/bi'
-import { IoIosHelpCircle } from 'react-icons/io'
 import { platform } from '@renderer/utils/init'
 import { useTranslation } from 'react-i18next'
 
@@ -39,6 +38,25 @@ const MihomoConfig: React.FC = () => {
   }, 500)
   return (
     <SettingCard>
+      <SettingItem title={t('mihomo.memoryLimit')} help={t('mihomo.memoryLimitTooltip')} divider>
+        <Select
+          size="sm"
+          className="w-[40%]"
+          aria-label={t('mihomo.memoryLimit')}
+          disallowEmptySelection
+          selectedKeys={[String(appConfig?.coreMemoryMiB ?? 0)]}
+          onSelectionChange={(keys) => {
+            if (keys !== 'all' && keys.size)
+              void patchAppConfig({ coreMemoryMiB: Number(keys.currentKey) })
+          }}
+        >
+          {[0, 128, 256, 512, 1024].map((size) => (
+            <SelectItem key={String(size)}>
+              {size ? size + ' MiB' : t('mihomo.memoryDefault')}
+            </SelectItem>
+          ))}
+        </Select>
+      </SettingItem>
       <SettingItem title={t('mihomo.userAgent')} divider>
         <Input
           size="sm"
@@ -162,24 +180,18 @@ const MihomoConfig: React.FC = () => {
           >
             <SelectItem key="PRIORITY_HIGHEST">{t('mihomo.cpuPriority.realtime')}</SelectItem>
             <SelectItem key="PRIORITY_HIGH">{t('mihomo.cpuPriority.high')}</SelectItem>
-            <SelectItem key="PRIORITY_ABOVE_NORMAL">{t('mihomo.cpuPriority.aboveNormal')}</SelectItem>
+            <SelectItem key="PRIORITY_ABOVE_NORMAL">
+              {t('mihomo.cpuPriority.aboveNormal')}
+            </SelectItem>
             <SelectItem key="PRIORITY_NORMAL">{t('mihomo.cpuPriority.normal')}</SelectItem>
-            <SelectItem key="PRIORITY_BELOW_NORMAL">{t('mihomo.cpuPriority.belowNormal')}</SelectItem>
+            <SelectItem key="PRIORITY_BELOW_NORMAL">
+              {t('mihomo.cpuPriority.belowNormal')}
+            </SelectItem>
             <SelectItem key="PRIORITY_LOW">{t('mihomo.cpuPriority.low')}</SelectItem>
           </Select>
         </SettingItem>
       )}
-      <SettingItem
-        title={t('mihomo.workDir.title')}
-        actions={
-          <Tooltip content={t('mihomo.workDir.tooltip')}>
-            <Button isIconOnly size="sm" variant="light">
-              <IoIosHelpCircle className="text-lg" />
-            </Button>
-          </Tooltip>
-        }
-        divider
-      >
+      <SettingItem title={t('mihomo.workDir.title')} help={t('mihomo.workDir.tooltip')} divider>
         <Switch
           size="sm"
           isSelected={diffWorkDir}
@@ -235,6 +247,7 @@ const MihomoConfig: React.FC = () => {
       <SettingItem title={t('mihomo.pauseSSID.title')}>
         {pauseSSIDInput.join('') !== pauseSSID.join('') && (
           <Button
+            data-keep-window
             size="sm"
             color="primary"
             onPress={() => {

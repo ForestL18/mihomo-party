@@ -1,9 +1,13 @@
+import { lightDelaySeconds } from '../shared/light-delay'
+import { trimIdleWorkingSet } from './resolve/nativeLight'
+import yaml from 'yaml'
+import { setWindowCollection } from './core/mihomoApi'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerIpcMainHandlers } from './utils/ipc'
 import windowStateKeeper from 'electron-window-state'
 import { app, shell, BrowserWindow, Menu, dialog, Notification, powerMonitor } from 'electron'
 import { addProfileItem, getAppConfig, patchAppConfig } from './config'
-import { quitWithoutCore, startCore, stopCore } from './core/manager'
+import { quitWithoutCore, startOrResumeCore, stopCore } from './core/manager'
 import { disableSysProxySync, triggerSysProxy } from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
 import { createTray, hideDockIcon, showDockIcon } from './resolve/tray'
@@ -13,8 +17,8 @@ import { initShortcut } from './resolve/shortcut'
 import { execSync, spawn } from 'child_process'
 import { createElevateTask } from './sys/misc'
 import { initProfileUpdater } from './core/profileUpdater'
-import { existsSync, writeFileSync } from 'fs'
-import { exePath, taskDir } from './utils/dirs'
+import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { appConfigPath, exePath, taskDir } from './utils/dirs'
 import path from 'path'
 import { startMonitor } from './resolve/trafficMonitor'
 import { showFloatingWindow } from './resolve/floatingWindow'
@@ -146,6 +150,17 @@ if (process.platform === 'linux') {
   app.relaunch = customRelaunch
 }
 
+// Electron requires this switch before ready. Never block startup on an absent config.
+if (process.platform === 'win32') {
+  try {
+    if (yaml.parse(readFileSync(appConfigPath(), 'utf8'))?.disableHardwareAcceleration === true) {
+      app.disableHardwareAcceleration()
+    }
+  } catch {
+    // Normal config initialization handles first launch and malformed files.
+  }
+}
+
 if (process.platform === 'win32' && !exePath().startsWith('C')) {
   // https://github.com/electron/electron/issues/43278
   // https://github.com/electron/electron/issues/36698
@@ -221,7 +236,7 @@ app.whenReady().then(async () => {
     app.quit()
   }
   try {
-    const [startPromise] = await startCore()
+    const [startPromise] = await startOrResumeCore()
     startPromise.then(async () => {
       await initProfileUpdater()
     })
@@ -284,7 +299,70 @@ async function handleDeepLink(url: string): Promise<void> {
   }
 }
 
-export async function createWindow(): Promise<void> {
+// The tray and core must survive when the last BrowserWindow is reclaimed.
+app.on('window-all-closed', () => {})
+
+let released = false
+const lightPage = process.argv.find((arg) =>
+  /^--light-page=(proxies|sysproxy|tun|settings|connections)$/.test(arg)
+)
+let lastHash = lightPage ? '#/' + lightPage.split('=')[1] : ''
+let wasPinned = false
+
+function cancelIdle(): void {
+  if (quitTimeout) clearTimeout(quitTimeout)
+  quitTimeout = null
+}
+
+function scheduleIdle(win: BrowserWindow, config: IAppConfig): void {
+  if (win !== mainWindow || win.isVisible()) return
+  cancelIdle()
+  const { autoQuitWithoutCore, autoQuitWithoutCoreDelay = 60, releaseIdleWindow = true } = config
+  if (
+    !autoQuitWithoutCore &&
+    (!releaseIdleWindow || (process.platform === 'darwin' && config.showTraffic))
+  )
+    return
+  const timer = setTimeout(
+    async () => {
+      if (win !== mainWindow || win.isVisible()) return
+      if (autoQuitWithoutCore) {
+        await quitWithoutCore()
+        return
+      }
+      const url = win.webContents.getURL()
+      // Check renderer state, not the route or pre-filled configuration values.
+      const busy =
+        !url ||
+        (await win.webContents
+          .executeJavaScript(
+            `
+        document.readyState !== 'complete' ||
+        !!document.querySelector('[data-keep-window], [role="dialog"], [role="alertdialog"], .monaco-editor, [contenteditable="true"]') ||
+        document.activeElement?.tagName === 'IFRAME'
+      `
+          )
+          .catch(() => true))
+      if (timer !== quitTimeout || win !== mainWindow || win.isVisible()) return
+      if (busy || win.webContents.getURL() !== url) {
+        console.info('[energy-saver] Window busy, retrying in 60 seconds')
+        scheduleIdle(win, config)
+        return
+      }
+      const hash = new URL(url).hash
+      lastHash = hash
+      wasPinned = win.isAlwaysOnTop()
+      released = true
+      win.destroy()
+      console.info('[energy-saver] Main window released')
+      if (config.trimIdleWorkingSet) trimIdleWorkingSet()
+    },
+    autoQuitWithoutCore ? lightDelaySeconds(autoQuitWithoutCoreDelay) * 1000 : 60000
+  )
+  quitTimeout = timer
+}
+
+export async function createWindow(restoring = false): Promise<void> {
   const { useWindowFrame = false } = await getAppConfig()
   const mainWindowState = windowStateKeeper({
     defaultWidth: 800,
@@ -318,56 +396,38 @@ export async function createWindow(): Promise<void> {
       devTools: true
     }
   })
-  mainWindowState.manage(mainWindow)
-  mainWindow.on('ready-to-show', async () => {
-    const {
-      silentStart = false,
-      autoQuitWithoutCore = false,
-      autoQuitWithoutCoreDelay = 60
-    } = await getAppConfig()
-    if (autoQuitWithoutCore && !mainWindow?.isVisible()) {
-      if (quitTimeout) {
-        clearTimeout(quitTimeout)
-      }
-      quitTimeout = setTimeout(async () => {
-        await quitWithoutCore()
-      }, autoQuitWithoutCoreDelay * 1000)
-    }
-    if (!silentStart) {
-      if (quitTimeout) {
-        clearTimeout(quitTimeout)
-      }
-      mainWindow?.show()
-      mainWindow?.focusOnWebView()
-    }
+  const win = mainWindow
+  mainWindowState.manage(win)
+  if (restoring) win.setAlwaysOnTop(wasPinned)
+  win.once('closed', () => {
+    cancelIdle()
+    mainWindow = null
+    setWindowCollection(false)
+  })
+  win.once('ready-to-show', async () => {
+    const config = await getAppConfig()
+    if (win !== mainWindow) return
+    if (restoring || lightPage || !config.silentStart) showMainWindow()
+    else scheduleIdle(win, config)
   })
   mainWindow.webContents.on('did-fail-load', () => {
     mainWindow?.webContents.reload()
   })
 
-  mainWindow.on('show', () => {
+  win.on('show', () => {
+    cancelIdle()
+    setWindowCollection(true)
     showDockIcon()
   })
 
-  mainWindow.on('close', async (event) => {
+  win.on('close', async (event) => {
     event.preventDefault()
-    mainWindow?.hide()
-    const {
-      autoQuitWithoutCore = false,
-      autoQuitWithoutCoreDelay = 60,
-      useDockIcon = true
-    } = await getAppConfig()
-    if (!useDockIcon) {
-      hideDockIcon()
-    }
-    if (autoQuitWithoutCore) {
-      if (quitTimeout) {
-        clearTimeout(quitTimeout)
-      }
-      quitTimeout = setTimeout(async () => {
-        await quitWithoutCore()
-      }, autoQuitWithoutCoreDelay * 1000)
-    }
+    win.hide()
+    setWindowCollection(false)
+    const config = await getAppConfig()
+    if (win !== mainWindow || win.isVisible()) return
+    if (config.useDockIcon === false) hideDockIcon()
+    scheduleIdle(win, config)
   })
 
   mainWindow.on('resized', () => {
@@ -399,9 +459,9 @@ export async function createWindow(): Promise<void> {
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'] + lastHash)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: lastHash })
   }
 }
 
@@ -414,10 +474,16 @@ export function triggerMainWindow(): void {
 }
 
 export function showMainWindow(): void {
+  if (released && !mainWindow) {
+    released = false
+    void createWindow(true).catch((error) => {
+      released = true
+      console.error('Cannot restore main window', error)
+    })
+    return
+  }
   if (mainWindow) {
-    if (quitTimeout) {
-      clearTimeout(quitTimeout)
-    }
+    cancelIdle()
     mainWindow.show()
     mainWindow.focusOnWebView()
   }

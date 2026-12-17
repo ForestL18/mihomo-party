@@ -129,6 +129,7 @@ const Override: React.FC = () => {
 
   return (
     <BasePage
+      keepWindow={!!url || importing}
       ref={pageRef}
       title={t('override.title')}
       header={

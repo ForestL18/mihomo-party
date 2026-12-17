@@ -8,7 +8,7 @@ import { existsSync } from 'fs'
 import axios, { AxiosResponse } from 'axios'
 import yaml from 'yaml'
 import { defaultProfile } from '../utils/template'
-import { subStorePort } from '../resolve/server'
+import { ensureBackendPort } from '../resolve/server'
 import { join } from 'path'
 
 let profileConfig: IProfileConfig // profile.yaml
@@ -124,7 +124,11 @@ export async function createProfile(item: Partial<IProfileItem>): Promise<IProfi
       if (!item.url) throw new Error('Empty URL')
       let res: AxiosResponse
       if (newItem.substore) {
-        const urlObj = new URL(`http://127.0.0.1:${subStorePort}${item.url}`)
+        const { useCustomSubStore, customSubStoreUrl } = await getAppConfig()
+        const base = useCustomSubStore
+          ? customSubStoreUrl
+          : `http://127.0.0.1:${await ensureBackendPort()}`
+        const urlObj = new URL(`${base}${item.url}`)
         urlObj.searchParams.set('target', 'ClashMeta')
         urlObj.searchParams.set('noCache', 'true')
         if (newItem.useProxy) {

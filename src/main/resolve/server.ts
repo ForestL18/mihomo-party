@@ -20,7 +20,50 @@ export let pacPort: number
 export let subStorePort: number
 export let subStoreFrontendPort: number
 let subStoreFrontendServer: http.Server
-let subStoreBackendWorker: Worker
+let subStoreBackendWorker: Worker | undefined
+let startingBackend: Promise<void> | undefined
+let startingFrontend: Promise<void> | undefined
+
+// Concurrent page loads and scheduled profile refreshes share the startup.
+export async function ensureBackendPort(): Promise<number> {
+  const { useSubStore = true, useCustomSubStore } = await getAppConfig()
+  if (!useSubStore || useCustomSubStore) return 0
+  if (!subStoreBackendWorker && !startingBackend) {
+    startingBackend = startSubStoreBackendServer().finally(() => {
+      startingBackend = undefined
+    })
+  }
+  await startingBackend
+  return subStorePort
+}
+
+export async function ensureFrontendPort(): Promise<number> {
+  if (!subStoreFrontendServer?.listening && !startingFrontend) {
+    startingFrontend = startSubStoreFrontendServer().finally(() => {
+      startingFrontend = undefined
+    })
+  }
+  await startingFrontend
+  return subStoreFrontendPort
+}
+
+async function waitForBackend(worker: Worker, port: number): Promise<void> {
+  const timeout = Date.now() + 15000
+  while (worker === subStoreBackendWorker && Date.now() < timeout) {
+    const listening = await new Promise<boolean>((resolve) => {
+      const socket = net.connect(port, '127.0.0.1')
+      socket.once('connect', () => {
+        socket.destroy()
+        resolve(true)
+      })
+      socket.once('error', () => resolve(false))
+    })
+    if (listening) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  if (worker === subStoreBackendWorker) await stopSubStoreBackendServer()
+  throw new Error('Sub-Store backend did not start')
+}
 
 const defaultPacScript = `
 function FindProxyForURL(url, host) {
@@ -86,8 +129,8 @@ export async function startSubStoreFrontendServer(): Promise<void> {
 }
 
 export async function stopSubStoreFrontendServer(): Promise<void> {
-  if (subStoreFrontendServer) {
-    subStoreFrontendServer.close()
+  if (subStoreFrontendServer?.listening) {
+    await new Promise<void>((resolve) => subStoreFrontendServer.close(() => resolve()))
   }
 }
 
@@ -107,7 +150,6 @@ export async function startSubStoreBackendServer(): Promise<void> {
     await stopSubStoreBackendServer()
     subStorePort = await findAvailablePort(38324)
     const icon = nativeImage.createFromPath(subStoreIcon)
-    icon.toDataURL()
     const stdout = createWriteStream(substoreLogPath(), { flags: 'a' })
     const stderr = createWriteStream(substoreLogPath(), { flags: 'a' })
     const env = {
@@ -134,12 +176,20 @@ export async function startSubStoreBackendServer(): Promise<void> {
     })
     subStoreBackendWorker.stdout.pipe(stdout)
     subStoreBackendWorker.stderr.pipe(stderr)
+    const worker = subStoreBackendWorker
+    worker.once('error', (error) => console.error('Sub-Store worker failed', error.message))
+    worker.once('exit', () => {
+      if (subStoreBackendWorker === worker) subStoreBackendWorker = undefined
+    })
+    await waitForBackend(worker, subStorePort)
   }
 }
 
 export async function stopSubStoreBackendServer(): Promise<void> {
   if (subStoreBackendWorker) {
-    subStoreBackendWorker.terminate()
+    const worker = subStoreBackendWorker
+    subStoreBackendWorker = undefined
+    await worker.terminate()
   }
 }
 

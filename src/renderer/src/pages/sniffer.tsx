@@ -120,6 +120,7 @@ const Sniffer: React.FC = () => {
 
   return (
     <BasePage
+      keepWindow={changed}
       title={t('sniffer.title')}
       header={
         changed && (

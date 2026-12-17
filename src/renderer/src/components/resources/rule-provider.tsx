@@ -1,7 +1,7 @@
 import {
   mihomoRuleProviders,
   mihomoUpdateRuleProviders,
-  getRuntimeConfig
+  getProviderSource
 } from '@renderer/utils/ipc'
 import { getHash } from '@renderer/utils/hash'
 import Viewer from './viewer'
@@ -30,8 +30,7 @@ const RuleProvider: React.FC = () => {
     if (showDetails.title) {
       const fetchProviderPath = async (name: string): Promise<void> => {
         try {
-          const providers= await getRuntimeConfig()
-          const provider = providers['rule-providers'][name]
+          const provider = await getProviderSource('rule-providers', name)
           if (provider) {
             setShowDetails((prev) => ({
               ...prev,
@@ -50,8 +49,7 @@ const RuleProvider: React.FC = () => {
   const { data, mutate } = useSWR('mihomoRuleProviders', mihomoRuleProviders)
   const providers = useMemo(() => {
     if (!data) return []
-    return Object.values(data.providers)
-    .map(provider => {
+    return Object.values(data.providers).map((provider) => {
       if (provider.vehicleType === 'Inline') {
         return {
           ...provider,
@@ -105,7 +103,16 @@ const RuleProvider: React.FC = () => {
           title={showDetails.title}
           format={showDetails.format}
           privderType={showDetails.privderType}
-          onClose={() => setShowDetails({ show: false, path: '', type: '', title: '', format: '', privderType: '' })}
+          onClose={() =>
+            setShowDetails({
+              show: false,
+              path: '',
+              type: '',
+              title: '',
+              format: '',
+              privderType: ''
+            })
+          }
         />
       )}
       <SettingItem title={t('resources.ruleProviders.title')} divider>
@@ -136,7 +143,11 @@ const RuleProvider: React.FC = () => {
               {provider.format !== 'MrsRule' && (
                 <Button
                   isIconOnly
-                  title={provider.vehicleType == 'File' ? t('common.editor.edit') : t('common.viewer.view')}
+                  title={
+                    provider.vehicleType == 'File'
+                      ? t('common.editor.edit')
+                      : t('common.viewer.view')
+                  }
                   className="ml-2"
                   size="sm"
                   onPress={() => {

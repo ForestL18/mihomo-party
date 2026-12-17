@@ -197,6 +197,7 @@ const Proxies: React.FC = () => {
 
   return (
     <BasePage
+      keepWindow={searchValue.some(Boolean)}
       title={t('proxies.title')}
       header={
         <>
