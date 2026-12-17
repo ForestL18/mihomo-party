@@ -2,15 +2,44 @@ import { triggerAutoProxy, triggerManualProxy } from '@mihomo-party/sysproxy'
 import { getAppConfig, getControledMihomoConfig } from '../config'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { promisify } from 'util'
-import { execFile } from 'child_process'
+import { execFile, execFileSync } from 'child_process'
 import path from 'path'
-import { resourcesFilesDir } from '../utils/dirs'
+import { exePath, resourcesFilesDir } from '../utils/dirs'
 import { net } from 'electron'
 import axios from 'axios'
 
 let defaultBypass: string[]
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
 const helperSocketPath = '/tmp/mihomo-party-helper.sock'
+const RUN_ONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
+const RUN_ONCE_NAME = 'MihomoPartyResetSysProxy'
+
+function setRunOnceResetGuard(): void {
+  if (process.platform !== 'win32') return
+  try {
+    const sysproxyExe = path.join(resourcesFilesDir(), 'sysproxy.exe')
+    const appExeName = path.basename(exePath())
+    const cmd = `conhost.exe --headless cmd.exe /S /C "tasklist /FI "IMAGENAME eq ${appExeName}" /NH | find /I "${appExeName}" >nul || "${sysproxyExe}" set 1"`
+    execFileSync(
+      'reg',
+      ['add', RUN_ONCE_KEY, '/v', RUN_ONCE_NAME, '/t', 'REG_SZ', '/d', cmd, '/f'],
+      { windowsHide: true }
+    )
+  } catch {
+    // ignore
+  }
+}
+
+function clearRunOnceResetGuard(): void {
+  if (process.platform !== 'win32') return
+  try {
+    execFileSync('reg', ['delete', RUN_ONCE_KEY, '/v', RUN_ONCE_NAME, '/f'], {
+      windowsHide: true
+    })
+  } catch {
+    // ignore
+  }
+}
 
 if (process.platform === 'linux')
   defaultBypass = ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1']
@@ -51,13 +80,14 @@ if (process.platform === 'win32')
   ]
 
 export async function triggerSysProxy(enable: boolean): Promise<void> {
+  if (!enable) {
+    if (triggerSysProxyTimer) clearTimeout(triggerSysProxyTimer)
+    await disableSysProxy()
+    return
+  }
   if (net.isOnline()) {
-    if (enable) {
-      await disableSysProxy()
-      await enableSysProxy()
-    } else {
-      await disableSysProxy()
-    }
+    await disableSysProxy()
+    await enableSysProxy()
   } else {
     if (triggerSysProxyTimer) clearTimeout(triggerSysProxyTimer)
     triggerSysProxyTimer = setTimeout(() => triggerSysProxy(enable), 5000)
@@ -121,6 +151,7 @@ async function enableSysProxy(): Promise<void> {
       break
     }
   }
+  setRunOnceResetGuard()
 }
 
 async function disableSysProxy(): Promise<void> {
@@ -141,4 +172,16 @@ async function disableSysProxy(): Promise<void> {
     triggerAutoProxy(false, '')
     triggerManualProxy(false, '', 0, '')
   }
+  clearRunOnceResetGuard()
+}
+
+export function disableSysProxySync(): void {
+  if (process.platform === 'darwin') return
+  try {
+    triggerAutoProxy(false, '')
+    triggerManualProxy(false, '', 0, '')
+  } catch {
+    // ignore
+  }
+  clearRunOnceResetGuard()
 }

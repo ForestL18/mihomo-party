@@ -4,7 +4,7 @@ import windowStateKeeper from 'electron-window-state'
 import { app, shell, BrowserWindow, Menu, dialog, Notification, powerMonitor } from 'electron'
 import { addProfileItem, getAppConfig, patchAppConfig } from './config'
 import { quitWithoutCore, startCore, stopCore } from './core/manager'
-import { triggerSysProxy } from './sys/sysproxy'
+import { disableSysProxySync, triggerSysProxy } from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
 import { createTray, hideDockIcon, showDockIcon } from './resolve/tray'
 import { init } from './utils/init'
@@ -23,6 +23,7 @@ import { initI18n } from '../shared/i18n'
 import i18next from 'i18next'
 
 let quitTimeout: NodeJS.Timeout | null = null
+let sysProxyDisabled = false
 export let mainWindow: BrowserWindow | null = null
 
 // 检查UAC是否启用
@@ -170,13 +171,26 @@ app.on('open-url', async (_event, url) => {
 
 app.on('before-quit', async (e) => {
   e.preventDefault()
-  triggerSysProxy(false)
+  if (!sysProxyDisabled) {
+    await triggerSysProxy(false)
+    sysProxyDisabled = true
+  }
   await stopCore()
   app.exit()
 })
 
+app.on('will-quit', () => {
+  if (!sysProxyDisabled) {
+    disableSysProxySync()
+    sysProxyDisabled = true
+  }
+})
+
 powerMonitor.on('shutdown', async () => {
-  triggerSysProxy(false)
+  if (!sysProxyDisabled) {
+    await triggerSysProxy(false)
+    sysProxyDisabled = true
+  }
   await stopCore()
   app.exit()
 })
@@ -367,7 +381,10 @@ export async function createWindow(): Promise<void> {
   })
 
   mainWindow.on('session-end', async () => {
-    triggerSysProxy(false)
+    if (!sysProxyDisabled) {
+      disableSysProxySync()
+      sysProxyDisabled = true
+    }
     await stopCore()
   })
 
