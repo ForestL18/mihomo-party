@@ -136,33 +136,17 @@ const GeneralConfig: React.FC = () => {
             }}
           />
         </SettingItem>
-        {platform === 'win32' &&
-          (['disableHardwareAcceleration', 'nativeLightMode'] as const).map((key) => (
-            <SettingItem
-              key={key}
-              title={t('settings.' + key)}
-              help={t('settings.' + key + 'Tooltip')}
-              divider
-            >
-              <Switch
-                size="sm"
-                aria-label={t('settings.' + key)}
-                isSelected={appConfig?.[key] === true}
-                onValueChange={(value) => patchAppConfig({ [key]: value })}
-              />
-            </SettingItem>
-          ))}
-        {platform === 'win32' && appConfig?.nativeLightMode && (
+        {platform === 'win32' && (
           <SettingItem
-            title={t('settings.hideNativeTrayIcon')}
-            help={t('settings.hideNativeTrayIconTooltip')}
+            title={t('settings.disableHardwareAcceleration')}
+            help={t('settings.disableHardwareAccelerationTooltip')}
             divider
           >
             <Switch
               size="sm"
-              aria-label={t('settings.hideNativeTrayIcon')}
-              isSelected={hideNativeTrayIcon}
-              onValueChange={(value) => patchAppConfig({ hideNativeTrayIcon: value })}
+              aria-label={t('settings.disableHardwareAcceleration')}
+              isSelected={appConfig?.disableHardwareAcceleration === true}
+              onValueChange={(value) => patchAppConfig({ disableHardwareAcceleration: value })}
             />
           </SettingItem>
         )}
@@ -183,6 +167,34 @@ const GeneralConfig: React.FC = () => {
             }
           />
         </SettingItem>
+        {platform === 'win32' && (
+          <SettingItem
+            title={t('settings.nativeLightMode')}
+            help={t('settings.nativeLightModeTooltip')}
+            divider
+          >
+            <Switch
+              size="sm"
+              aria-label={t('settings.nativeLightMode')}
+              isSelected={appConfig?.nativeLightMode === true}
+              onValueChange={(value) => patchAppConfig({ nativeLightMode: value })}
+            />
+          </SettingItem>
+        )}
+        {platform === 'win32' && appConfig?.nativeLightMode && (
+          <SettingItem
+            title={t('settings.hideNativeTrayIcon')}
+            help={t('settings.hideNativeTrayIconTooltip')}
+            divider
+          >
+            <Switch
+              size="sm"
+              aria-label={t('settings.hideNativeTrayIcon')}
+              isSelected={hideNativeTrayIcon}
+              onValueChange={(value) => patchAppConfig({ hideNativeTrayIcon: value })}
+            />
+          </SettingItem>
+        )}
         <SettingItem
           title={t('settings.autoQuitWithoutCore')}
           help={t('settings.autoQuitWithoutCoreTooltip')}
