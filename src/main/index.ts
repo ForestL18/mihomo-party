@@ -16,6 +16,7 @@ import { join } from 'path'
 import { initShortcut } from './resolve/shortcut'
 import { execSync, spawn } from 'child_process'
 import { createElevateTask } from './sys/misc'
+import { startSSIDCheck } from './sys/ssid'
 import { initProfileUpdater } from './core/profileUpdater'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { appConfigPath, exePath, taskDir } from './utils/dirs'
@@ -193,14 +194,29 @@ app.on('open-url', async (_event, url) => {
   await handleDeepLink(url)
 })
 
-app.on('before-quit', async (e) => {
-  e.preventDefault()
+let quitting = false
+async function quitSafely(): Promise<void> {
+  if (quitting) return
+  quitting = true
+  cancelIdle()
+  try {
+    await stopCore()
+  } catch (error) {
+    // Leave the running controller, proxy and owner intact for a retry.
+    quitting = false
+    dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
+    return
+  }
   if (!sysProxyDisabled) {
-    await triggerSysProxy(false)
+    await triggerSysProxy(false).catch(() => disableSysProxySync())
     sysProxyDisabled = true
   }
-  await stopCore()
   app.exit()
+}
+
+app.on('before-quit', (event) => {
+  event.preventDefault()
+  void quitSafely()
 })
 
 app.on('will-quit', () => {
@@ -210,13 +226,8 @@ app.on('will-quit', () => {
   }
 })
 
-powerMonitor.on('shutdown', async () => {
-  if (!sysProxyDisabled) {
-    await triggerSysProxy(false)
-    sysProxyDisabled = true
-  }
-  await stopCore()
-  app.exit()
+powerMonitor.on('shutdown', () => {
+  void quitSafely()
 })
 
 // 获取系统语言
@@ -245,11 +256,12 @@ app.whenReady().then(async () => {
   } catch (e) {
     dialog.showErrorBox(i18next.t('common.error.initFailed'), `${e}`)
     app.quit()
+    return
   }
   try {
-    const [startPromise] = await startOrResumeCore()
-    startPromise.then(async () => {
-      await initProfileUpdater()
+    const resumed = await startOrResumeCore()
+    void initProfileUpdater(resumed).catch((error) => {
+      dialog.showErrorBox(i18next.t('common.error.initFailed'), String(error))
     })
   } catch (e) {
     dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
@@ -259,6 +271,7 @@ app.whenReady().then(async () => {
       return
     }
   }
+  void startSSIDCheck()
   try {
     await startMonitor()
   } catch {
@@ -456,7 +469,7 @@ export async function createWindow(restoring = false): Promise<void> {
       disableSysProxySync()
       sysProxyDisabled = true
     }
-    await stopCore()
+    await stopCore().catch(() => {})
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {

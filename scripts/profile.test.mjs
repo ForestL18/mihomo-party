@@ -1,0 +1,264 @@
+/* global globalThis */
+/* eslint-disable @typescript-eslint/explicit-function-return-type */
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { registerHooks } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+// Use the production config and scheduler with a disposable profile directory.
+// Stub Electron, network requests and core lifecycle only.
+const dependencies = `
+  const fixture = () => globalThis.profileFixture
+  export const getAppConfig = () => ({})
+  export const getControledMihomoConfig = () => ({})
+  export const profilePath = id => fixture().file(id)
+  export const profileConfigPath = () => fixture().file('config')
+  export const mihomoProfileWorkDir = id => fixture().file('work-' + id)
+  export const mihomoWorkDir = () => fixture().directory
+  export const hasRunningCore = () => fixture().running
+  export const restartCore = options => fixture().restart(options)
+  export const generateProfile = () => fixture().restores++
+  export const ensureBackendPort = () => 0
+  export const defaultProfile = {}
+  export default { get: (...args) => fixture().fetch(...args) }
+`
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('/profileUpdater.ts') && specifier === '../config/profile')
+      return next(specifier + '.ts', context)
+    if (context.parentURL?.endsWith('/config/profile.ts')) {
+      if (specifier === '../core/profileUpdater') return next(specifier + '.ts', context)
+      if (specifier.startsWith('.') || specifier === 'axios') {
+        return {
+          url: 'data:text/javascript,' + encodeURIComponent(dependencies),
+          shortCircuit: true
+        }
+      }
+    }
+    return next(specifier, context)
+  }
+})
+const profiles = await import('../src/main/config/profile.ts')
+const { initProfileUpdater, removeProfileUpdater } = await import(
+  '../src/main/core/profileUpdater.ts'
+)
+hooks.deregister()
+
+const sub = {
+  id: 'sub',
+  name: 'Remote',
+  url: 'https://example.invalid',
+  type: 'remote',
+  interval: 60
+}
+const other = { id: 'other', name: 'Local', type: 'local' }
+
+async function fixture(t, interval = 60) {
+  const directory = await mkdtemp(join(tmpdir(), 'party-profile-'))
+  const timers = new Map()
+  const state = {
+    directory,
+    file: (id) => join(directory, id + '.yaml'),
+    calls: 0,
+    restarts: 0,
+    restores: 0,
+    running: true,
+    fetch: async () => {
+      state.calls++
+      return { headers: {}, data: 'unchanged' }
+    },
+    restart: async (options) => {
+      assert.equal(options.throwOnError, true)
+      state.restarts++
+    },
+    timers,
+    fire() {
+      assert.equal(timers.size, 1)
+      const callback = timers.keys().next().value
+      timers.delete(callback)
+      return callback()
+    }
+  }
+  globalThis.profileFixture = state
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    timers.set(callback, delay)
+    return callback
+  })
+  t.mock.method(globalThis, 'clearTimeout', (timer) => timers.delete(timer))
+  t.after(async () => {
+    removeProfileUpdater(sub.id)
+    delete globalThis.profileFixture
+    await rm(directory, { recursive: true, force: true })
+  })
+  await profiles.setProfileConfig({ current: sub.id, items: [{ ...sub, interval }, other] })
+  await writeFile(state.file(sub.id), 'unchanged')
+  return state
+}
+
+test('resume only schedules updates and identical responses preserve connections', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater(true)
+  assert.equal(state.calls, 0)
+  await state.fire()
+  assert.equal(state.calls, 1)
+  assert.equal(state.restarts, 0)
+  state.fetch = async () => ({ headers: { 'profile-update-interval': '2' }, data: 'changed' })
+  await state.fire()
+  assert.equal(state.restarts, 1)
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'changed')
+  assert.deepEqual([...state.timers.values()], [2 * 60 * 60_000])
+})
+
+test('cold start refreshes once and a failed periodic download gets another interval', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater()
+  assert.equal(state.calls, 1)
+  state.fetch = async () => {
+    throw new Error('offline')
+  }
+  await state.fire()
+  assert.deepEqual([...state.timers.values()], [60 * 60_000])
+})
+
+test('30-day intervals are split into valid Node timers', async (t) => {
+  const interval = 30 * 24 * 60
+  const state = await fixture(t, interval)
+  await initProfileUpdater(true)
+  assert.deepEqual([...state.timers.values()], [0x7fffffff])
+  await state.fire()
+  assert.equal(state.calls, 0)
+  assert.deepEqual([...state.timers.values()], [interval * 60_000 - 0x7fffffff])
+  await state.fire()
+  assert.equal(state.calls, 1)
+})
+
+for (const action of ['delete', 'disable']) {
+  test(action + ' cancels the timer and ignores any late response', async (t) => {
+    const state = await fixture(t)
+    await initProfileUpdater(true)
+    const started = Promise.withResolvers()
+    const response = Promise.withResolvers()
+    state.fetch = () => {
+      started.resolve()
+      return response.promise
+    }
+    const pending = state.fire()
+    await started.promise
+    if (action === 'delete') await profiles.removeProfileItem(sub.id)
+    else await profiles.updateProfileItem({ ...sub, interval: 0 })
+    response.resolve({ headers: {}, data: 'obsolete' })
+    await pending
+    assert.equal(state.timers.size, 0)
+    const config = await profiles.getProfileConfig(true)
+    if (action === 'delete') {
+      assert.deepEqual(config, { current: other.id, items: [other] })
+      await assert.rejects(readFile(state.file(sub.id)), { code: 'ENOENT' })
+    } else {
+      assert.equal(config.items[0].interval, 0)
+      assert.equal(await readFile(state.file(sub.id), 'utf8'), 'unchanged')
+    }
+  })
+}
+
+test('failed validation rolls back selection, content and generated runtime', async (t) => {
+  const state = await fixture(t)
+  state.restart = async () => {
+    throw new Error('invalid profile')
+  }
+  await assert.rejects(profiles.changeCurrentProfile(other.id), /invalid profile/)
+  assert.equal((await profiles.getProfileConfig(true)).current, sub.id)
+  await assert.rejects(profiles.setProfileStr(sub.id, 'broken'), /invalid profile/)
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'unchanged')
+  assert.equal(state.restores, 2)
+})
+
+test('failed spawn restarts the original profile only when the previous core stopped', async (t) => {
+  const state = await fixture(t)
+  const selected = []
+  state.restart = async () => {
+    const { current } = await profiles.getProfileConfig()
+    selected.push(current)
+    if (current === other.id) {
+      state.running = false
+      throw new Error('spawn failed')
+    }
+    state.running = true
+  }
+  await assert.rejects(profiles.changeCurrentProfile(other.id), /spawn failed/)
+  assert.deepEqual(selected, [other.id, sub.id])
+  assert.equal(state.running, true)
+})
+
+test('a manual refresh uses the edited URL and cannot import a deleted subscription', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater(true)
+  const url = 'https://example.invalid/new'
+  await profiles.updateProfileItem({ ...sub, url, interval: 0 })
+  assert.equal(state.timers.size, 0)
+  assert.equal(state.restarts, 0)
+  state.fetch = async (requested) => {
+    assert.equal(requested, url)
+    state.calls++
+    return { headers: {}, data: 'updated' }
+  }
+  await profiles.addProfileItem(sub)
+  assert.equal(state.calls, 1)
+  assert.equal(state.restarts, 1)
+  assert.equal(state.timers.size, 0)
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'updated')
+  await profiles.removeProfileItem(sub.id)
+  await profiles.addProfileItem(sub)
+  assert.equal(state.calls, 1)
+  assert.deepEqual((await profiles.getProfileConfig(true)).items, [other])
+})
+
+test('only active override edits restart the core and invalid edits restore the previous timer', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater(true)
+  const oldTimer = [...state.timers.keys()][0]
+  await profiles.updateProfileItem({ ...other, override: ['script'] })
+  assert.equal(state.restarts, 0)
+  state.restart = async () => {
+    throw new Error('invalid override')
+  }
+  await assert.rejects(
+    profiles.updateProfileItem({ ...sub, interval: 0, override: ['invalid'] }),
+    /invalid override/
+  )
+  assert.equal(state.timers.has(oldTimer), true)
+  assert.deepEqual(await profiles.getProfileItem(sub.id), sub)
+  await state.fire()
+  assert.equal(state.calls, 1)
+})
+
+test('failed deletion keeps the selected profile, file and refresh job', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater(true)
+  state.restart = async () => {
+    throw new Error('broken replacement')
+  }
+  await assert.rejects(profiles.removeProfileItem(sub.id), /broken replacement/)
+  assert.equal((await profiles.getProfileConfig(true)).current, sub.id)
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'unchanged')
+  await state.fire()
+  assert.equal(state.calls, 1)
+})
+
+test('local profile creation, import and editing retain file content', async (t) => {
+  const state = await fixture(t)
+  const created = await profiles.createProfile({ id: 'draft', type: 'local', file: 'draft text' })
+  assert.equal(await profiles.getProfileStr(created.id), 'draft text')
+  await profiles.setProfileConfig({ items: [] })
+  await profiles.addProfileItem({ name: 'New', type: 'local', file: 'rules: []' })
+  const saved = await profiles.getProfileConfig(true)
+  assert.equal(saved.items.length, 1)
+  assert.equal(saved.current, saved.items[0].id)
+  assert.equal(await profiles.getProfileStr(saved.current), 'rules: []')
+  assert.equal(state.restarts, 1)
+  await profiles.setProfileStr(saved.current, 'rules: []')
+  assert.equal(state.restarts, 1)
+  await profiles.setProfileStr(saved.current, 'rules: [MATCH,DIRECT]')
+  assert.equal(state.restarts, 2)
+})

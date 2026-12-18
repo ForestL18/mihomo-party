@@ -26,11 +26,7 @@ import yaml from 'yaml'
 import { mkdir, writeFile, copyFile, rm, readdir } from 'fs/promises'
 import { existsSync } from 'fs'
 import path from 'path'
-import {
-  startPacServer,
-  startSubStoreBackendServer,
-  startSubStoreFrontendServer
-} from '../resolve/server'
+import { startSubStoreBackendServer, startSubStoreFrontendServer } from '../resolve/server'
 import { triggerSysProxy } from '../sys/sysproxy'
 import {
   getAppConfig,
@@ -39,7 +35,6 @@ import {
   patchControledMihomoConfig
 } from '../config'
 import { app } from 'electron'
-import { startSSIDCheck } from '../sys/ssid'
 
 async function initDirs(): Promise<void> {
   if (!existsSync(dataDir())) {
@@ -247,14 +242,10 @@ export async function init(): Promise<void> {
   }
   const { sysProxy } = await getAppConfig()
   try {
-    if (sysProxy.enable) {
-      await startPacServer()
-    }
     await triggerSysProxy(sysProxy.enable)
   } catch {
     // ignore
   }
-  await startSSIDCheck()
 
   initDeeplink()
 }

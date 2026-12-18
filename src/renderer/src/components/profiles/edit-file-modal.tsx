@@ -66,8 +66,12 @@ const EditFileModal: React.FC<Props> = (props) => {
             size="sm"
             color="primary"
             onPress={async () => {
-              await setProfileStr(id, currData)
-              onClose()
+              try {
+                await setProfileStr(id, currData)
+                onClose()
+              } catch (error) {
+                alert(error)
+              }
             }}
           >
             {t('common.confirm')}

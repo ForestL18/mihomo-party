@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, renameSync } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { app, safeStorage } from 'electron'
 import { t } from 'i18next'
 import { dataDir, resourcesFilesDir } from '../utils/dirs'
@@ -15,15 +17,18 @@ import {
   type Session
 } from './helperProtocol'
 
-export type { CoreIdentity }
 export class NativeSessionError extends Error {}
+
+// While Electron owns the core, keep its identity without any tray credentials.
+// Older encrypted tray sessions lack controllerId and use the original pipe.
+export type OwnedCore = CoreIdentity & { controllerId?: string }
+type Owner = { appId: string; core: CoreIdentity; controllerId?: string }
+type Saved = Owner | (Session & Owner)
 
 const helper = (): string => join(resourcesFilesDir(), 'mihomo-helper.exe')
 const appId = (): string =>
   'mihomo-party-' + createHash('sha256').update(dataDir().toLowerCase()).digest('hex').slice(0, 24)
-// Keep keys local to the Windows user even for portable installations.
 const sessionFile = (): string => join(app.getPath('userData'), appId() + '.session')
-
 const pages = ['proxies', 'sysproxy', 'tun', 'connections', 'settings']
 
 export function lightPageFromArgs(args: string[]): string | undefined {
@@ -34,21 +39,64 @@ export function hasNativeHelper(): boolean {
   return process.platform === 'win32' && app.isPackaged && existsSync(helper())
 }
 
-async function persist(session: Session): Promise<void> {
-  if (!(await safeStorage.isAsyncEncryptionAvailable()))
-    throw new Error('Windows secure storage unavailable')
-  const data = await safeStorage.encryptStringAsync(JSON.stringify(session))
-  const file = sessionFile()
-  const temp = file + '.' + randomUUID()
+// The handshake supplies its own deadline. A startup, release or rollback
+// also needs a deadline, even if Windows credential storage stops responding.
+async function persist(record: Saved, signal?: AbortSignal): Promise<void> {
+  if (signal) return publish(record, signal)
+  const controller = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('Core ownership save timed out')
+      controller.abort(error)
+      reject(error)
+    }, 5000)
+  })
   try {
-    await writeFile(temp, data, { flag: 'wx', mode: 0o600 })
-    await rename(temp, file)
+    await Promise.race([publish(record, controller.signal), timeout])
   } finally {
-    await rm(temp, { force: true })
+    clearTimeout(timer)
   }
 }
 
-function exited(pid: number): boolean {
+async function publish(record: Saved, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  if (!(await safeStorage.isAsyncEncryptionAvailable()))
+    throw new Error('Windows secure storage unavailable')
+  signal.throwIfAborted()
+  const data = await safeStorage.encryptStringAsync(JSON.stringify(record))
+  signal.throwIfAborted()
+  const file = sessionFile()
+  const temp = file + '.' + randomUUID()
+  try {
+    await writeFile(temp, data, { flag: 'wx', mode: 0o600, signal })
+    // No await between the cancellation check and publication. A timed-out
+    // save cannot replace the ownership record from a later handoff.
+    signal.throwIfAborted()
+    renameSync(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+// Cover a crash between CreateProcess and the first successful inspect. An
+// incomplete reservation goes through the same fail-closed recovery as a torn file.
+export async function reserveIndependentCore(): Promise<void> {
+  await writeFile(sessionFile(), '', { flag: 'wx', mode: 0o600 })
+}
+
+export async function recordIndependentCore(pid: number, controllerId: string): Promise<OwnedCore> {
+  const core = await inspectCore(helper(), pid)
+  await persist({ core, appId: appId(), controllerId })
+  return { ...core, controllerId }
+}
+
+export function forgetCore(): Promise<void> {
+  return rm(sessionFile(), { force: true })
+}
+
+export function exited(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return false
@@ -57,71 +105,121 @@ function exited(pid: number): boolean {
   }
 }
 
-async function resume(prepare: () => Promise<void>): Promise<CoreIdentity | undefined> {
+// Only used when credentials cannot be read. Keep the encrypted file if any
+// possible owner is still alive or enumeration fails. Never signal a guessed PID.
+async function quarantineIfInactive(file: string): Promise<void> {
+  const { stdout } = await promisify(execFile)(
+    join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe'),
+    ['/FO', 'CSV', '/NH'],
+    { windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024 }
+  )
+  if (!/^"[^"]+","\d+"/m.test(stdout) || /^"mihomo(?:-alpha|-helper)?\.exe",/im.test(stdout))
+    throw new Error('Cannot confirm that the previous session ended')
+  await rename(file, file + '.invalid-' + randomUUID())
+}
+
+function validateRecord(saved: Saved): void {
+  if (
+    saved?.appId !== appId() ||
+    !Number.isSafeInteger(saved.core?.pid) ||
+    saved.core.pid <= 0 ||
+    saved.core.pid > 0xffffffff ||
+    typeof saved.core.stamp !== 'string' ||
+    !/^[0-9a-f]{16}$/.test(saved.core.stamp) ||
+    (saved.controllerId !== undefined &&
+      (typeof saved.controllerId !== 'string' || !/^[0-9a-f]{32}$/.test(saved.controllerId)))
+  )
+    throw new Error('Invalid core record')
+  if ('helperPid' in saved || 'sessionId' in saved) validateSession(saved as Session, appId())
+}
+
+async function resume(prepare: (id?: string) => Promise<void>): Promise<OwnedCore | undefined> {
   const file = sessionFile()
   if (!existsSync(file)) return
-  const { result } = await safeStorage.decryptStringAsync(await readFile(file))
-  const session: Session = JSON.parse(result)
-  validateSession(session, appId())
-  const { core, helperPid } = session
+  const bytes = await readFile(file)
+  if (!bytes.length) {
+    await quarantineIfInactive(file)
+    return
+  }
+  let saved: Saved
+  try {
+    const { result } = await safeStorage.decryptStringAsync(bytes)
+    saved = JSON.parse(result)
+    validateRecord(saved)
+  } catch {
+    await quarantineIfInactive(file)
+    return
+  }
+
+  const { core, controllerId } = saved
   if (exited(core.pid)) {
-    await rm(file, { force: true })
+    await forgetCore()
     return
   }
   let current: CoreIdentity
   try {
     current = await inspectCore(helper(), core.pid)
   } catch (error) {
-    // The saved PID can have been reassigned to a different application.
-    if ((error as { code?: number }).code === 4 && exited(helperPid)) {
-      await rm(file, { force: true })
+    const code = (error as { code?: number }).code
+    if (code === 7 || exited(core.pid)) {
+      await forgetCore()
+      return
+    }
+    if (code === 4) {
+      await quarantineIfInactive(file)
       return
     }
     throw error
   }
   if (current.stamp !== core.stamp) {
-    await rm(file, { force: true })
+    await forgetCore()
     return
   }
-  if (!exited(helperPid)) await control(session, 'status')
-  // Keep the native tray alive while restoring the controller. If the helper
-  // crashed, we can still reattach to the independently verified core.
-  await prepare()
-  if (!exited(helperPid)) {
-    try {
-      await control(session, 'release')
-    } catch (error) {
-      if (!exited(helperPid)) throw error
+  const session = 'helperPid' in saved ? saved : undefined
+  if (session && !exited(session.helperPid)) await control(session, 'status')
+  await prepare(controllerId)
+  if (session) {
+    if (!exited(session.helperPid)) {
+      try {
+        await control(session, 'release')
+      } catch (error) {
+        if (!exited(session.helperPid)) throw error
+      }
     }
+    // Keep enough information to recover if Electron itself now crashes.
+    await persist({ appId: appId(), core: current, controllerId })
   }
-  await rm(file, { force: true })
-  return current
+  return { ...current, controllerId }
 }
 
 export async function takeOverCore(
-  prepare: () => Promise<void>
-): Promise<CoreIdentity | undefined> {
+  prepare: (id?: string) => Promise<void>
+): Promise<OwnedCore | undefined> {
   if (process.platform !== 'win32' || !app.isPackaged) return
   try {
     return await resume(prepare)
   } catch {
-    // Never expose decrypted session contents in a dialog or start a second core.
     throw new NativeSessionError(t('settings.nativeLightResumeFailed'))
   }
 }
 
-export function stopAttachedCore(core: CoreIdentity): Promise<void> {
-  return stopCoreProcess(helper(), core)
+export async function stopAttachedCore(core: CoreIdentity): Promise<void> {
+  try {
+    await stopCoreProcess(helper(), core)
+  } catch (error) {
+    // v0.2.3 reports both missing and inaccessible PIDs as 3. Only a proven
+    // exit (new Helper code 7, or ESRCH) permits us to forget the old owner.
+    if ((error as { code?: number }).code !== 7 && !exited(core.pid)) throw error
+  }
 }
 
 export async function launchLightTray(
-  target: number | CoreIdentity,
+  target: OwnedCore,
   language: string,
   hidden = true
 ): Promise<void> {
-  const core = await inspectCore(helper(), typeof target === 'number' ? target : target.pid)
-  if (typeof target !== 'number' && target.stamp !== core.stamp)
-    throw new Error('Core identity changed before handoff')
+  const core = await inspectCore(helper(), target.pid)
+  if (target.stamp !== core.stamp) throw new Error('Core identity changed before handoff')
   const tray = {
     hidden,
     tooltip: 'Mihomo Party',
@@ -134,13 +232,14 @@ export async function launchLightTray(
     }))
   }
   let saved = false
+  const controllerId = target.controllerId
   try {
-    await handoff(helper(), core, appId(), tray, async (session) => {
-      await persist(session)
+    await handoff(helper(), core, appId(), tray, async (session, signal) => {
+      await persist({ ...session, controllerId }, signal)
       saved = true
     })
   } catch (error) {
-    if (saved) await rm(sessionFile(), { force: true })
+    if (saved) await persist({ appId: appId(), core, controllerId })
     throw error
   }
 }

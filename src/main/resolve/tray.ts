@@ -16,7 +16,7 @@ import {
   patchMihomoConfig
 } from '../core/mihomoApi'
 import { mainWindow, showMainWindow, triggerMainWindow } from '..'
-import { app, clipboard, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
+import { app, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { dataDir, logDir, mihomoCoreDir, mihomoWorkDir } from '../utils/dirs'
 import { triggerSysProxy } from '../sys/sysproxy'
 import { quitWithoutCore, restartCore } from '../core/manager'
@@ -201,9 +201,14 @@ export const buildContextMenu = async (): Promise<Menu> => {
           checked: item.id === current,
           click: async (): Promise<void> => {
             if (item.id === current) return
-            await changeCurrentProfile(item.id)
-            mainWindow?.webContents.send('profileConfigUpdated')
-            ipcMain.emit('updateTrayMenu')
+            try {
+              await changeCurrentProfile(item.id)
+            } catch (error) {
+              dialog.showErrorBox(t('mihomo.error.coreStartFailed'), String(error))
+            } finally {
+              mainWindow?.webContents.send('profileConfigUpdated')
+              ipcMain.emit('updateTrayMenu')
+            }
           }
         }
       })

@@ -3,9 +3,23 @@ import {
   launchLightTray,
   stopAttachedCore,
   takeOverCore,
-  type CoreIdentity
+  recordIndependentCore,
+  reserveIndependentCore,
+  forgetCore,
+  exited,
+  type OwnedCore
 } from '../resolve/nativeLight'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { pipeToLog } from '../utils/log-stream'
+import { saveProcessRecord, stopRecordedProcess } from '../utils/process-record'
+import {
+  assertControllerFree,
+  ControllerBusyError,
+  running,
+  TunPermissionError,
+  waitForController
+} from './readiness'
 import { memoryEnvironment, needsBackgroundServices } from '../utils/memory-policy'
 import { ChildProcess, exec, execFile, spawn } from 'child_process'
 import {
@@ -29,77 +43,94 @@ import {
 import { app, dialog, ipcMain, net } from 'electron'
 import { getAxios, setStreamCore, patchMihomoConfig } from './mihomoApi'
 import chokidar from 'chokidar'
-import { readFile, rm, writeFile } from 'fs/promises'
+import { writeFile } from 'fs/promises'
 import { promisify } from 'util'
 import { mainWindow } from '..'
 import path from 'path'
 import os from 'os'
-import { createWriteStream, existsSync, openSync, closeSync } from 'fs'
+import { openSync, closeSync } from 'fs'
 import { uploadRuntimeConfig } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
 import i18next from '../../shared/i18n'
 
-chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {}).on('unlinkDir', async () => {
-  try {
-    await stopCore(true)
-    await startCore()
-  } catch (e) {
-    dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
-  }
-})
-
-export const mihomoIpcPath =
+const defaultEndpoint =
   process.platform === 'win32' ? '\\\\.\\pipe\\MihomoParty\\mihomo' : '/tmp/mihomo-party.sock'
+export let mihomoIpcPath = defaultEndpoint
 const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix'
 
 let setPublicDNSTimer: NodeJS.Timeout | null = null
 let recoverDNSTimer: NodeJS.Timeout | null = null
 let child: ChildProcess | undefined
-let attached: CoreIdentity | undefined
+let owner: OwnedCore | undefined
 let watchdog: NodeJS.Timeout | undefined
-let independent = false
 let handingOff = false
+let closing = false
+let pending = Promise.resolve()
 
-// The light-mode process has its own log handles. It does not depend on
-// Electron keeping a stdout pipe open and can survive UI shutdown.
-async function waitForController(proc: ChildProcess): Promise<void> {
-  const api = await getAxios()
-  for (let i = 0; i < 100 && proc.exitCode === null && proc.pid; i++) {
-    try {
-      await api.get('/version', { timeout: 500 })
-      return
-    } catch {
-      await sleep(150)
-    }
-  }
-  throw new Error('Mihomo controller did not become ready. Check the core log.')
+// A delayed close from an old process must never restart its replacement.
+function exclusive<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pending.then(operation)
+  pending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
 }
 
-export async function startOrResumeCore(): Promise<Promise<void>[]> {
-  let logLevel: IMihomoConfig['log-level'] | undefined
-  attached = await takeOverCore(async () => {
-    await restoreRuntimeConfig()
-    logLevel = (await getControledMihomoConfig())['log-level']
-    await (await getAxios()).get('/version', { timeout: 3000 })
+function report(error: unknown): void {
+  dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), String(error))
+}
+
+function log(message: string): void {
+  void writeFile(logPath(), `[Manager]: ${message}\n`, { flag: 'a' }).catch(() => {})
+}
+
+chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {}).on('unlinkDir', () => {
+  void restartCore()
+})
+
+export function hasRunningCore(): boolean {
+  return child ? running(child) : !!owner && !exited(owner.pid)
+}
+
+function selectEndpoint(id?: string): void {
+  mihomoIpcPath = id ? defaultEndpoint + '-' + id : defaultEndpoint
+}
+
+// Serialized with restart and handoff. No retry can race a stop in progress.
+function recoverIfCurrent(isCurrent: () => boolean): void {
+  void exclusive(async () => {
+    if (!isCurrent() || closing || handingOff) return
+    await stopCurrent()
+    await startCore()
+  }).catch(report)
+}
+
+export function startOrResumeCore(): Promise<boolean> {
+  closing = false
+  return exclusive(async () => {
+    if (closing) return false
+    let logLevel: IMihomoConfig['log-level'] | undefined
+    const recovered = await takeOverCore(async (id) => {
+      selectEndpoint(id)
+      await (await getAxios(true)).get('/version', { timeout: 3000 })
+      await restoreRuntimeConfig()
+      logLevel = (await getControledMihomoConfig())['log-level']
+    })
+    if (!recovered) {
+      await startCore()
+      return false
+    }
+    owner = recovered
+    setStreamCore(logLevel ?? 'info')
+    watchdog = setInterval(() => {
+      if (exited(recovered.pid)) recoverIfCurrent(() => owner === recovered)
+    }, 5000)
+    return true
   })
-  if (!attached) return startCore()
-  const identity = attached
-  setStreamCore(logLevel ?? 'info')
-  watchdog = setInterval(() => {
-    try {
-      process.kill(identity.pid, 0)
-    } catch {
-      clearInterval(watchdog)
-      attached = undefined
-      void restartCore()
-    }
-  }, 5000)
-  return [Promise.resolve()]
 }
 
-let retry = 10
-
-export async function startCore(detached = false): Promise<Promise<void>[]> {
+async function startCore(detached = false): Promise<void> {
   const {
     core = 'mihomo',
     autoSetDNS = true,
@@ -115,29 +146,26 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
     safePaths = ''
   } = await getAppConfig()
   const { 'log-level': logLevel } = await getControledMihomoConfig()
-  if (existsSync(path.join(dataDir(), 'core.pid'))) {
-    const pid = parseInt(await readFile(path.join(dataDir(), 'core.pid'), 'utf-8'))
-    try {
-      process.kill(pid, 'SIGINT')
-    } catch {
-      // ignore
-    } finally {
-      await rm(path.join(dataDir(), 'core.pid'))
-    }
-  }
   const { current } = await getProfileConfig()
   const { tun } = await getControledMihomoConfig()
   const corePath = mihomoCorePath(core)
   await generateProfile()
   await checkProfile()
-  await stopCore()
+  await stopCurrent()
+  const pidFile = path.join(dataDir(), 'core.pid')
+  await stopRecordedProcess(pidFile, [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')])
+  try {
+    await assertControllerFree(defaultEndpoint)
+  } catch (error) {
+    if (error instanceof ControllerBusyError)
+      throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
+    throw error
+  }
   if (tun?.enable && autoSetDNS) {
     try {
       await setPublicDNS()
     } catch (error) {
-      await writeFile(logPath(), `[Manager]: set dns failed, ${error}`, {
-        flag: 'a'
-      })
+      log(`set dns failed, ${error}`)
     }
   }
   const env = {
@@ -149,179 +177,168 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
     SKIP_SAFE_PATH_CHECK: String(skipSafePathCheck),
     SAFE_PATHS: safePaths
   }
-  independent = !detached && !!nativeLightMode && hasNativeHelper()
-  const fd = independent ? openSync(logPath(), 'a') : undefined
+  // A new random endpoint ties /version to this launch, even if a previous
+  // detached process outlived the desktop application.
+  const independent = !detached && !!nativeLightMode && hasNativeHelper()
+  const controllerId = independent ? randomBytes(16).toString('hex') : undefined
+  selectEndpoint(controllerId)
+  const api = await getAxios(true)
+  let fd: number | undefined
+  if (independent) {
+    await reserveIndependentCore()
+    try {
+      fd = openSync(logPath(), 'a')
+    } catch {
+      // Never fall back to a parent-owned pipe for a long-lived child.
+    }
+  }
+  const workDir = diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir()
+  let proc: ChildProcess
   try {
-    child = spawn(
-      corePath,
-      [
-        '-d',
-        diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(),
-        ctlParam,
-        mihomoIpcPath
-      ],
-      {
-        detached: detached || independent,
-        windowsHide: true,
-        stdio: fd !== undefined ? ['ignore', fd, fd] : detached ? 'ignore' : undefined,
-        env
-      }
-    )
+    proc = spawn(corePath, ['-d', workDir, ctlParam, mihomoIpcPath], {
+      detached: detached || independent,
+      windowsHide: true,
+      stdio: fd !== undefined ? ['ignore', fd, fd] : detached || independent ? 'ignore' : undefined,
+      env
+    })
+  } catch (error) {
+    if (independent) await forgetCore().catch(() => {})
+    throw error
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
-  child.once('error', (error) => console.error('Mihomo spawn failed', error.message))
-  if (process.platform === 'win32' && child.pid) {
-    os.setPriority(child.pid, os.constants.priority[mihomoCpuPriority])
-  }
-  if (detached) {
-    child.unref()
-    return new Promise((resolve) => {
-      resolve([new Promise(() => {})])
-    })
-  }
-  child.on('close', async (code, signal) => {
-    await writeFile(logPath(), `[Manager]: Core closed, code: ${code}, signal: ${signal}\n`, {
-      flag: 'a'
-    })
-    if (retry) {
-      await writeFile(logPath(), `[Manager]: Try Restart Core\n`, { flag: 'a' })
-      retry--
-      await restartCore()
+  child = proc
+  proc.on('error', (error) => log(error.message))
+  pipeToLog(proc.stdout, logPath())
+  pipeToLog(proc.stderr, logPath())
+  try {
+    const ready = waitForController(proc, () => api.get('/version', { timeout: 500 }))
+    if (controllerId && proc.pid) {
+      // Wait for both operations before cleanup, including a late disk write.
+      const [record, probe] = await Promise.allSettled([
+        recordIndependentCore(proc.pid, controllerId),
+        ready
+      ])
+      if (record.status === 'rejected') throw record.reason
+      owner = record.value
+      if (probe.status === 'rejected') throw probe.reason
     } else {
-      await stopCore()
+      await ready
     }
-  })
-  if (independent) {
-    const launched = child
-    await waitForController(launched)
-    if (child !== launched || launched.exitCode !== null)
-      throw new Error('Core exited during startup')
-    setStreamCore(logLevel ?? 'info')
+    if (!running(proc)) throw new Error('Mihomo exited during startup')
+    if (process.platform === 'win32') {
+      os.setPriority(proc.pid!, os.constants.priority[mihomoCpuPriority])
+    }
+    if (detached) {
+      await saveProcessRecord(pidFile, proc.pid!, corePath)
+      if (!running(proc)) throw new Error('Detached Mihomo exited during startup')
+      proc.unref()
+      return
+    }
     await patchMihomoConfig({ 'log-level': logLevel })
-    retry = 10
-    return [uploadRuntimeConfig().catch(() => {})]
-  }
-  const stdout = createWriteStream(logPath(), { flags: 'a' })
-  const stderr = createWriteStream(logPath(), { flags: 'a' })
-  const proc = child
-  proc.stdout?.pipe(stdout)
-  child.stderr?.pipe(stderr)
-  return new Promise((resolve, reject) => {
-    const onStartupData = async (data: Buffer): Promise<void> => {
-      const str = data.toString()
-      if (str.includes('configure tun interface: operation not permitted')) {
-        proc.stdout?.off('data', onStartupData)
-        patchControledMihomoConfig({ tun: { enable: false } })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
-        reject(i18next.t('tun.error.tunPermissionDenied'))
-        return
-      }
-
-      if (
-        (process.platform !== 'win32' && str.includes('External controller unix listen error')) ||
-        (process.platform === 'win32' && str.includes('External controller pipe listen error'))
-      ) {
-        proc.stdout?.off('data', onStartupData)
-        reject(i18next.t('mihomo.error.externalControllerListenError'))
-        return
-      }
-
-      if (
-        (process.platform !== 'win32' && str.includes('RESTful API unix listening at')) ||
-        (process.platform === 'win32' && str.includes('RESTful API pipe listening at'))
-      ) {
-        proc.stdout?.off('data', onStartupData)
-        resolve([
-          new Promise((resolveReady) => {
-            const onProviderReady = async (readyData: Buffer): Promise<void> => {
-              if (readyData.toString().includes('Start initial Compatible provider default')) {
-                proc.stdout?.off('data', onProviderReady)
-                try {
-                  mainWindow?.webContents.send('groupsUpdated')
-                  mainWindow?.webContents.send('rulesUpdated')
-                  await uploadRuntimeConfig()
-                } catch {
-                  // ignore
-                }
-                await patchMihomoConfig({ 'log-level': logLevel })
-                resolveReady()
-              }
-            }
-            proc.stdout?.on('data', onProviderReady)
-          })
-        ])
-        setStreamCore(logLevel ?? 'info')
-        retry = 10
-      }
-    }
-    proc.stdout?.on('data', onStartupData)
-  })
-}
-
-export async function stopCore(force = false): Promise<void> {
-  try {
-    if (!force) {
-      await recoverDNS()
-    }
-  } catch (error) {
-    await writeFile(logPath(), `[Manager]: recover dns failed, ${error}`, {
-      flag: 'a'
+    if (!running(proc)) throw new Error('Mihomo exited during startup')
+    proc.once('exit', (code, signal) => {
+      log(`Core closed, code: ${code}, signal: ${signal}`)
+      recoverIfCurrent(() => child === proc)
     })
-  }
-
-  clearInterval(watchdog)
-  if (attached) {
-    try {
-      await stopAttachedCore(attached)
-    } catch (error) {
-      if (![3, 4].includes((error as { code: number }).code)) throw error
+    setStreamCore(logLevel ?? 'info')
+    mainWindow?.webContents.send('groupsUpdated')
+    mainWindow?.webContents.send('rulesUpdated')
+    void uploadRuntimeConfig().catch(() => {})
+  } catch (error) {
+    const incomplete = independent && !owner
+    await stopCurrent()
+    if (incomplete) await forgetCore().catch(() => {})
+    if (error instanceof TunPermissionError) {
+      await patchControledMihomoConfig({ tun: { enable: false } })
+      mainWindow?.webContents.send('controledMihomoConfigUpdated')
+      ipcMain.emit('updateTrayMenu')
+      throw new Error(i18next.t('tun.error.tunPermissionDenied'))
     }
-    attached = undefined
+    if (error instanceof ControllerBusyError)
+      throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
+    throw error
   }
-  independent = false
+}
+
+async function stopCurrent(): Promise<void> {
+  // Keep the handle, watchdog and recovery record until the stop is confirmed.
+  // A failed stop must be retryable and cannot authorize a second launch.
   if (child) {
-    child.removeAllListeners()
-    child.kill('SIGINT')
-    child = undefined
+    if (running(child)) {
+      child.kill('SIGINT')
+      if (running(child)) await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+    }
+  } else if (owner) {
+    await stopAttachedCore(owner)
   }
+  const tracked = !!owner
+  child = undefined
+  owner = undefined
+  clearInterval(watchdog)
+  watchdog = undefined
   setStreamCore(null)
-}
-
-export async function restartCore(): Promise<void> {
+  if (tracked) await forgetCore().catch((error) => log(`Cannot remove stale session: ${error}`))
   try {
-    await startCore()
-  } catch (e) {
-    dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
+    await recoverDNS()
+  } catch (error) {
+    log(`recover dns failed, ${error}`)
   }
 }
 
-export async function keepCoreAlive(): Promise<void> {
-  await startCore(true)
-  if (!child?.pid) throw new Error(i18next.t('mihomo.error.coreStartFailed'))
-  await writeFile(path.join(dataDir(), 'core.pid'), child.pid.toString())
+export async function stopCore(): Promise<void> {
+  // Final shutdown also covers the interval between stopping the core and
+  // clearing the system proxy. Never allow a late callback to start a new core.
+  closing = true
+  try {
+    await exclusive(stopCurrent)
+  } catch (error) {
+    closing = false
+    throw error
+  }
+}
+
+export async function restartCore(options: { throwOnError?: boolean } = {}): Promise<void> {
+  try {
+    await exclusive(async () => {
+      if (closing || handingOff) throw new Error('Core is shutting down')
+      await startCore()
+    })
+  } catch (error) {
+    if (options.throwOnError) throw error
+    if (!closing && !handingOff) report(error)
+  }
 }
 
 export async function quitWithoutCore(): Promise<void> {
-  if (handingOff) return
+  if (handingOff || closing) return
   handingOff = true
   try {
-    const config = await getAppConfig()
-    if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
-      if (!hasNativeHelper()) throw new Error(i18next.t('settings.nativeLightMissing'))
-      const target = attached ?? (independent ? child?.pid : undefined)
-      if (!target) throw new Error(i18next.t('common.notification.restartRequired'))
+    await exclusive(async () => {
+      if (closing) {
+        handingOff = false
+        return
+      }
+      const config = await getAppConfig()
       if (needsBackgroundServices(config)) {
         throw new Error(i18next.t('settings.lightDependencies'))
       }
-      await launchLightTray(target, config.language ?? 'en-US', config.hideNativeTrayIcon)
-    } else {
-      await keepCoreAlive()
-    }
-    // Failure of the optional traffic overlay must not strand two tray owners.
-    await startMonitor(true).catch((error) => console.warn('Traffic monitor unavailable', error))
-    app.exit()
+      if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
+        if (!hasNativeHelper()) throw new Error(i18next.t('settings.nativeLightMissing'))
+        if (!owner) throw new Error(i18next.t('common.notification.restartRequired'))
+        await launchLightTray(owner, config.language ?? 'en-US', config.hideNativeTrayIcon)
+      } else {
+        const wasRunning = hasRunningCore()
+        try {
+          await startCore(true)
+        } catch (error) {
+          if (wasRunning && !hasRunningCore()) await startCore()
+          throw error
+        }
+      }
+      await startMonitor(true).catch((error) => log(`Traffic monitor unavailable: ${error}`))
+      app.exit()
+    })
   } catch (error) {
     handingOff = false
     dialog.showErrorBox('Mihomo Party', String(error))
@@ -352,7 +369,7 @@ async function checkProfile(): Promise<void> {
         '-d',
         mihomoTestDir()
       ],
-      { env }
+      { env, timeout: 30_000 }
     )
   } catch (error) {
     if (error instanceof Error && 'stdout' in error) {

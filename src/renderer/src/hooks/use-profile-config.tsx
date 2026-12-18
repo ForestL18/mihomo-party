@@ -62,8 +62,6 @@ export const ProfileConfigProvider: React.FC<{ children: ReactNode }> = ({ child
   const updateProfileItem = async (item: IProfileItem): Promise<void> => {
     try {
       await update(item)
-    } catch (e) {
-      alert(e)
     } finally {
       mutateProfileConfig()
       window.electron.ipcRenderer.send('updateTrayMenu')

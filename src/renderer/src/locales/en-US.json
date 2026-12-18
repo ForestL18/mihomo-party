@@ -154,6 +154,7 @@
   "mihomo.warning": "Warn",
   "mihomo.info": "Info",
   "mihomo.debug": "Debug",
+  "mihomo.error.coreStopFailed": "Could not confirm that the core stopped. Check its status and try quitting again.",
   "mihomo.error.coreStartFailed": "Core start failed",
   "mihomo.error.profileCheckFailed": "Profile Check Failed",
   "mihomo.error.externalControllerListenError": "External controller listen error",

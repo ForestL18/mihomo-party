@@ -55,10 +55,15 @@ export async function restoreRuntimeConfig(): Promise<void> {
   const { current } = await getProfileConfig()
   const { diffWorkDir } = await getAppConfig()
   const target = mihomoWorkConfigPath(diffWorkDir ? current : 'work')
-  rememberProfile(
-    yaml.parse(await readFile(target, 'utf8'), { merge: true, maxAliasCount: 3000 }),
-    target
-  )
+  try {
+    rememberProfile(
+      yaml.parse(await readFile(target, 'utf8'), { merge: true, maxAliasCount: 3000 }),
+      target
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    await generateProfile()
+  }
 }
 
 function rememberProfile(profile: IMihomoConfig, target: string): void {
