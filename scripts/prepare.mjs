@@ -276,7 +276,7 @@ const resolveSysproxy = () =>
 const resolveMihomoHelper = () =>
   resolveResource({
     file: 'mihomo-helper.exe',
-    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.2.2/mihomo-helper-windows-${arch}.exe`
+    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.2.3/mihomo-helper-windows-${arch}.exe`
   })
 const resolveRunner = () =>
   resolveResource({
