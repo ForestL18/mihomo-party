@@ -50,6 +50,8 @@
   "settings.nativeLightResumeFailed": "无法安全接回轻量模式会话。已保留会话，请检查内核和原生托盘状态后重试。",
   "settings.nativeLightMode": "轻量模式使用原生托盘",
   "settings.nativeLightModeTooltip": "实验性，重启应用生效。",
+  "settings.hideNativeTrayIcon": "轻量模式下隐藏托盘图标",
+  "settings.hideNativeTrayIconTooltip": "下次进入轻量模式时生效。重新启动 Mihomo Party 即可接回内核。开启静默启动时不显示主窗口。",
   "mihomo.memoryLimit": "内核软内存限制",
   "mihomo.memoryLimitTooltip": "下次启动内核生效。",
   "mihomo.memoryDefault": "自动",

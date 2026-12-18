@@ -48,6 +48,7 @@ const GeneralConfig: React.FC = () => {
     showTraffic = false,
     proxyInTray = true,
     disableTray = false,
+    hideNativeTrayIcon = true,
     showFloatingWindow: showFloating = false,
     spinFloatingIcon = true,
     useWindowFrame = false,
@@ -151,6 +152,20 @@ const GeneralConfig: React.FC = () => {
               />
             </SettingItem>
           ))}
+        {platform === 'win32' && appConfig?.nativeLightMode && (
+          <SettingItem
+            title={t('settings.hideNativeTrayIcon')}
+            help={t('settings.hideNativeTrayIconTooltip')}
+            divider
+          >
+            <Switch
+              size="sm"
+              aria-label={t('settings.hideNativeTrayIcon')}
+              isSelected={hideNativeTrayIcon}
+              onValueChange={(value) => patchAppConfig({ hideNativeTrayIcon: value })}
+            />
+          </SettingItem>
+        )}
         <SettingItem
           title={t('settings.releaseIdleWindow')}
           help={t('settings.releaseIdleWindowTooltip')}

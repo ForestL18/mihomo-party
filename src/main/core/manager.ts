@@ -315,7 +315,7 @@ export async function quitWithoutCore(): Promise<void> {
       if (needsBackgroundServices(config)) {
         throw new Error(i18next.t('settings.lightDependencies'))
       }
-      await launchLightTray(target, config.language ?? 'en-US')
+      await launchLightTray(target, config.language ?? 'en-US', config.hideNativeTrayIcon)
     } else {
       await keepCoreAlive()
     }

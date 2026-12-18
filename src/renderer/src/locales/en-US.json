@@ -50,6 +50,8 @@
   "settings.nativeLightResumeFailed": "Could not resume light mode safely. The session was kept. Check the core and native tray, then try again.",
   "settings.nativeLightMode": "Use native tray in light mode",
   "settings.nativeLightModeTooltip": "Experimental. Restart the app to apply this change.",
+  "settings.hideNativeTrayIcon": "Hide tray icon in light mode",
+  "settings.hideNativeTrayIconTooltip": "Applies the next time you enter light mode. Relaunch Mihomo Party to reconnect to the running core. Silent Start keeps the main window hidden.",
   "mihomo.memoryLimit": "Core memory soft limit",
   "mihomo.memoryLimitTooltip": "Takes effect the next time the core starts.",
   "mihomo.memoryDefault": "Automatic",

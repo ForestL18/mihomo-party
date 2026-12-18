@@ -266,6 +266,7 @@ interface IAppConfig {
   coreMemoryMiB?: number
   disableHardwareAcceleration?: boolean
   nativeLightMode?: boolean
+  hideNativeTrayIcon?: boolean
   releaseIdleWindow?: boolean
   autoQuitWithoutCore?: boolean
   autoQuitWithoutCoreDelay?: number

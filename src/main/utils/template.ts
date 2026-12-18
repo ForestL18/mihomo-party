@@ -7,6 +7,7 @@ export const defaultConfig: IAppConfig = {
   skipSafePathCheck: false,
   safePaths: '',
   silentStart: false,
+  hideNativeTrayIcon: true,
   appTheme: 'system',
   useWindowFrame: false,
   proxyInTray: false,

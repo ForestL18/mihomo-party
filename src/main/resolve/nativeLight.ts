@@ -116,12 +116,14 @@ export function stopAttachedCore(core: CoreIdentity): Promise<void> {
 
 export async function launchLightTray(
   target: number | CoreIdentity,
-  language: string
+  language: string,
+  hidden = true
 ): Promise<void> {
   const core = await inspectCore(helper(), typeof target === 'number' ? target : target.pid)
   if (typeof target !== 'number' && target.stamp !== core.stamp)
     throw new Error('Core identity changed before handoff')
   const tray = {
+    hidden,
     tooltip: 'Mihomo Party',
     doubleClick: 'proxies',
     onCoreExit: 'proxies',

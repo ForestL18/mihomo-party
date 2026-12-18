@@ -23,6 +23,7 @@ export interface Session {
 }
 
 interface Tray {
+  hidden: boolean
   tooltip: string
   menu: { id: string; label: string; args: string[] }[]
   doubleClick: string
