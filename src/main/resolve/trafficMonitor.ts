@@ -1,43 +1,45 @@
 import { ChildProcess, spawn } from 'child_process'
+import { once } from 'node:events'
 import { getAppConfig } from '../config'
 import { dataDir, resourcesFilesDir } from '../utils/dirs'
+import { saveProcessRecord, stopRecordedProcess } from '../utils/process-record'
 import path from 'path'
-import { existsSync } from 'fs'
-import { readFile, rm, writeFile } from 'fs/promises'
 
-let child: ChildProcess
+let child: ChildProcess | undefined
+let pending = Promise.resolve()
 
-export async function startMonitor(detached = false): Promise<void> {
-  if (process.platform !== 'win32') return
-  if (existsSync(path.join(dataDir(), 'monitor.pid'))) {
-    const pid = parseInt(await readFile(path.join(dataDir(), 'monitor.pid'), 'utf-8'))
-    try {
-      process.kill(pid, 'SIGINT')
-    } catch {
-      // ignore
-    } finally {
-      await rm(path.join(dataDir(), 'monitor.pid'))
-    }
-  }
-  await stopMonitor()
-  const { showTraffic = false } = await getAppConfig()
-  if (!showTraffic) return
-  child = spawn(path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe'), [], {
-    cwd: path.join(resourcesFilesDir(), 'TrafficMonitor'),
-    detached: detached,
-    stdio: 'ignore'
-  })
-  child.once('error', (error) => console.warn('Traffic monitor unavailable', error.message))
-  if (detached) {
-    if (child && child.pid) {
-      await writeFile(path.join(dataDir(), 'monitor.pid'), child.pid.toString())
-    }
-    child.unref()
-  }
+// A settings change can overlap the transition to light mode.
+export function startMonitor(detached = false): Promise<void> {
+  const result = pending.then(() => replaceMonitor(detached))
+  pending = result.catch(() => {})
+  return result
 }
 
-async function stopMonitor(): Promise<void> {
-  if (child) {
+async function replaceMonitor(detached: boolean): Promise<void> {
+  if (process.platform !== 'win32') return
+  const file = path.join(dataDir(), 'monitor.pid')
+  const exe = path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe')
+  await stopRecordedProcess(file, [exe])
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
     child.kill('SIGINT')
+    await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+  }
+
+  const { showTraffic = false } = await getAppConfig()
+  if (!showTraffic) return
+  const monitor = spawn(exe, [], { cwd: path.dirname(exe), detached, stdio: 'ignore' })
+  child = monitor
+  monitor.once('close', () => {
+    if (child === monitor) child = undefined
+  })
+  await once(monitor, 'spawn')
+  if (detached && monitor.pid) {
+    try {
+      await saveProcessRecord(file, monitor.pid, exe)
+      monitor.unref()
+    } catch (error) {
+      monitor.kill('SIGINT')
+      throw error
+    }
   }
 }
