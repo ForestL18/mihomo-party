@@ -273,11 +273,20 @@ const resolveSysproxy = () =>
     file: 'sysproxy.exe',
     downloadURL: `https://github.com/ForestL18/sysproxy/raw/refs/heads/release/${arch}/sysproxy.exe`
   })
-const resolveMihomoHelper = () =>
-  resolveResource({
-    file: 'mihomo-helper.exe',
+const resolveMihomoHelper = async () => {
+  const file = 'mihomo-helper.exe'
+  const local = process.env.MIHOMO_HELPER_PATH
+  if (local) {
+    const dest = path.join(cwd, 'extra', 'files')
+    fs.mkdirSync(dest, { recursive: true })
+    fs.copyFileSync(local, path.join(dest, file))
+    return
+  }
+  await resolveResource({
+    file,
     downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.2.3/mihomo-helper-windows-${arch}.exe`
   })
+}
 const resolveRunner = () =>
   resolveResource({
     file: 'mihomo-party-run.exe',

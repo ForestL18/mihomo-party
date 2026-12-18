@@ -38,6 +38,8 @@
 
 在 Windows 安装版或便携版中启用原生托盘后，可手动进入轻量模式或开启「自动进入轻量模式」。「轻量模式隐藏托盘图标」默认开启，下次进入轻量模式时生效。隐藏后，重新启动 Mihomo Party 即可接回内核。开启「静默启动」时，应用会在后台运行，不会自动显示主窗口。关闭「轻量模式隐藏托盘图标」后，双击原生托盘图标可恢复主窗口，右键菜单可打开代理、系统代理、TUN、连接和设置页面。此开关不影响普通模式的托盘。需要修改配置或完整退出时，先恢复主窗口。轻量期间依赖 Electron 的定时订阅刷新和快捷键暂停。PAC、内置 Sub-Store 定时任务及局域网共享需要主进程，这些场景请使用省内存模式。
 
-Party 使用 [mihomo-helper v0.2.3](https://github.com/ForestL18/mihomo-helper/releases/tag/v0.2.3) 的[交接协议](https://github.com/ForestL18/mihomo-helper/blob/v0.2.3/PROTOCOL.md)。Helper 确认接管后 Electron 才退出，内核继续运行。会话凭据由 Windows 为当前用户加密保存在本机。恢复时 Party 验证会话和内核身份，连通原控制器后才让 Helper 退出。恢复失败时会保留会话供重试。升级前若旧版正在使用原生托盘，请先恢复窗口并完整退出 Party。
+Party 兼容 [mihomo-helper v0.2.3 的交接协议](https://github.com/ForestL18/mihomo-helper/blob/v0.2.3/PROTOCOL.md)。独立内核使用专属控制管道，Windows 为当前用户加密保存进程身份和会话信息。恢复时 Party 验证内核并连通原控制器，随后收回托盘并重新安排订阅刷新。订阅内容未变时不会重启内核。恢复或停止失败时会保留记录供重试。升级前请先恢复窗口并完整退出旧版 Party。旧版只保存 PID 的进程记录无法证明身份，若提示进程仍在运行，请先退出对应的旧内核或流量监视器。
 
-Windows 打包无需安装 Go 或 Rust。先执行 `pnpm prepare --x64`，再执行 `pnpm build:win --x64`。ARM64 和 32 位构建请将两条命令的架构参数同时替换为 `--arm64` 或 `--ia32`。`prepare.mjs` 按目标架构下载 Helper 并保存到 `extra/files/mihomo-helper.exe`。使用 Node.js 24 运行 `node --test scripts/memory.test.mjs scripts/helper.test.mjs` 可检查内存策略和托盘交接协议。
+Windows 打包先执行 `pnpm prepare --x64`，再执行 `pnpm build:win --x64`。ARM64 和 32 位构建请将两条命令的架构参数同时替换为 `--arm64` 或 `--ia32`。GitHub Actions 从[已验证的 Helper 提交](https://github.com/ForestL18/mihomo-helper/commit/a06ffcf7f13c9d20b5baea07ca8bc4fcd42e581f)编译对应架构的程序，包含托盘菜单和退出状态修复。本地打包可将 `MIHOMO_HELPER_PATH` 设为对应架构的 `mihomo-helper.exe` 文件路径，未设置时仍下载 v0.2.3，无需安装 Rust。
+
+使用 Node.js 24 安装项目依赖后，执行 `node --test "scripts/*.test.mjs"`，可检查启动与退出、托盘交接、订阅刷新、日志、PAC 和内存策略。

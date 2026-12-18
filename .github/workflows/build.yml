@@ -25,6 +25,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout tested Helper
+        uses: actions/checkout@v4
+        with:
+          repository: ForestL18/mihomo-helper
+          ref: a06ffcf7f13c9d20b5baea07ca8bc4fcd42e581f
+          path: scripts/helper-source
+          persist-credentials: false
+
+      - name: Build native Helper
+        working-directory: scripts/helper-source
+        shell: pwsh
+        run: |
+          $cpu = @{ x64 = 'x86_64'; ia32 = 'i686'; arm64 = 'aarch64' }['${{ matrix.arch }}']
+          $target = "$cpu-pc-windows-msvc"
+          rustup target add $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release --target $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $helper = (Resolve-Path "target/$target/release/mihomo-helper.exe").Path
+          "MIHOMO_HELPER_PATH=$helper" >> $env:GITHUB_ENV
+
       - name: Setup pnpm
         run: npm install -g pnpm
 
