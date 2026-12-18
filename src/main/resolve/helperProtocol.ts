@@ -158,7 +158,7 @@ export async function handoff(
   core: CoreIdentity,
   appId: string,
   tray: Tray,
-  persist: (session: Session) => Promise<void>
+  persist: (session: Session, signal: AbortSignal) => Promise<void>
 ): Promise<void> {
   const sessionId = randomId()
   const child = spawn(helper, ['serve'], {
@@ -168,8 +168,10 @@ export async function handoff(
   })
   const session = { core, appId, sessionId, helperPid: child.pid! }
   const read = reader(child.stdout)
+  const save = new AbortController()
   let committed = false
   let timer: NodeJS.Timeout | undefined
+  let saveTimer: NodeJS.Timeout | undefined
   const failure = new Promise<never>((_, reject) => {
     child.once('error', reject)
     child.stdin.on('error', reject)
@@ -184,12 +186,21 @@ export async function handoff(
   try {
     child.stdin.write(frame({ version, type: 'hello', sessionId, appId, core, tray }))
     await expect('ready')
-    await persist(session)
+    // Helper allows five seconds from READY to COMMIT. Leave time for the
+    // commit write, and keep observing the total deadline and early exits.
+    const saveTimeout = new Promise<never>((_, reject) => {
+      saveTimer = setTimeout(() => reject(new Error('Native tray session save timeout')), 4000)
+    })
+    await Promise.race([persist(session, save.signal), failure, saveTimeout])
+    clearTimeout(saveTimer)
     committed = true
     child.stdin.end(frame({ version, type: 'commit', sessionId }))
     await expect('active')
   } catch (error) {
-    if (committed) {
+    if (!committed) {
+      // A delayed encrypt/write must never publish a stale session after a retry.
+      save.abort(error)
+    } else {
       // COMMIT may have succeeded even if the final stdout frame was lost.
       try {
         await control(session, 'status')
@@ -199,10 +210,13 @@ export async function handoff(
       }
     }
     child.stdin.destroy()
-    if (child.kill()) await once(child, 'exit')
+    if (child.kill('SIGKILL')) {
+      await once(child, 'exit', { signal: AbortSignal.timeout(1000) }).catch(() => {})
+    }
     throw error
   } finally {
     clearTimeout(timer)
+    clearTimeout(saveTimer)
     child.stdin.destroy()
     child.stdout.destroy()
     child.unref()

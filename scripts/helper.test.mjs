@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,7 +25,7 @@ test('reject invalid or cross-installation sessions', () => {
   }
 })
 
-test('a matching ready and durable session are required before commit', async (t) => {
+async function fakeHelper(t) {
   // Node acts as the helper, executing a file named "serve" in a private directory.
   const cwd = process.cwd()
   const dir = await mkdtemp(join(tmpdir(), 'party-test-'))
@@ -46,6 +46,11 @@ test('a matching ready and durable session are required before commit', async (t
         if (hello.tray.tooltip === 'legacy') return console.log('ready')
         if (hello.tray.tooltip === 'stale') hello.core.pid++
         if (hello.tray.tooltip === 'forged') hello.sessionId = '0'.repeat(32)
+        if (hello.tray.tooltip === 'exit') {
+          setInterval(() => {
+            if (require('node:fs').existsSync('saving')) process.exit(6)
+          }, 10)
+        }
         return console.log(JSON.stringify({ ...hello, helperPid: process.pid, type: 'ready' }))
       }
       if (msg.type !== 'commit' || msg.sessionId !== hello.sessionId ||
@@ -54,7 +59,11 @@ test('a matching ready and durable session are required before commit', async (t
     })
   `
   )
-  const start = (tooltip, save) => handoff(process.execPath, core, appId, { tooltip }, save)
+  return (tooltip, save) => handoff(process.execPath, core, appId, { tooltip }, save)
+}
+
+test('a matching ready and durable session are required before commit', async (t) => {
+  const start = await fakeHelper(t)
   let saved = false
   for (const kind of ['legacy', 'stale', 'forged']) {
     await assert.rejects(
@@ -74,6 +83,52 @@ test('a matching ready and durable session are required before commit', async (t
     validateSession(s, appId)
     await writeFile('saved', '')
   })
+})
+
+test(
+  'a stalled save expires before the commit deadline and cannot overwrite a retry',
+  {
+    timeout: 7000
+  },
+  async (t) => {
+    const start = await fakeHelper(t)
+    const saving = Promise.withResolvers()
+    const unblock = Promise.withResolvers()
+    let lateWrite
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const attempt = start('ok', (_session, signal) => {
+      saving.resolve(signal)
+      lateWrite = unblock.promise.then(() => {
+        signal.throwIfAborted()
+        return writeFile('saved', 'stale')
+      })
+      return lateWrite
+    })
+    const signal = await saving.promise
+    const failed = assert.rejects(attempt, /session save timeout/)
+    t.mock.timers.tick(4500)
+    await failed
+    t.mock.timers.reset()
+    assert(signal.aborted)
+    await start('ok', () => writeFile('saved', 'retry'))
+    unblock.resolve()
+    await assert.rejects(lateWrite, /session save timeout/)
+    assert.equal(await readFile('saved', 'utf8'), 'retry')
+  }
+)
+
+test('an early helper exit cancels pending persistence', { timeout: 3000 }, async (t) => {
+  const start = await fakeHelper(t)
+  let saving
+  await assert.rejects(
+    start('exit', async (_session, signal) => {
+      saving = signal
+      await writeFile('saving', '')
+      await new Promise(() => {})
+    }),
+    /Native tray exited \(6\)/
+  )
+  assert(saving.aborted)
 })
 
 test('pipe requests use fresh proofs and verify the signed response and core', async (t) => {
