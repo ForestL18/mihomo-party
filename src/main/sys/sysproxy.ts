@@ -90,7 +90,10 @@ export async function triggerSysProxy(enable: boolean): Promise<void> {
     await enableSysProxy()
   } else {
     if (triggerSysProxyTimer) clearTimeout(triggerSysProxyTimer)
-    triggerSysProxyTimer = setTimeout(() => triggerSysProxy(enable), 5000)
+    triggerSysProxyTimer = setTimeout(() => {
+      triggerSysProxyTimer = null
+      void triggerSysProxy(enable).catch(() => {})
+    }, 5000)
   }
 }
 

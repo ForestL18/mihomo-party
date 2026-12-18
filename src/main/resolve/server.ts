@@ -1,8 +1,10 @@
 import { getAppConfig, getControledMihomoConfig } from '../config'
 import { Worker } from 'worker_threads'
+import { once } from 'node:events'
+import { pipeToLog } from '../utils/log-stream'
 import { mihomoWorkDir, resourcesFilesDir, subStoreDir, substoreLogPath } from '../utils/dirs'
 import subStoreIcon from '../../../resources/subStoreIcon.png?asset'
-import { createWriteStream, existsSync, mkdirSync } from 'fs'
+import { existsSync, mkdirSync } from 'fs'
 import { writeFile, rm, cp } from 'fs/promises'
 import http from 'http'
 import net from 'net'
@@ -16,7 +18,7 @@ import { execFile } from 'child_process'
 import { platform } from 'os'
 import { is } from '@electron-toolkit/utils'
 
-export let pacPort: number
+export let pacPort = 0
 export let subStorePort: number
 export let subStoreFrontendPort: number
 let subStoreFrontendServer: http.Server
@@ -71,29 +73,52 @@ function FindProxyForURL(url, host) {
 }
 `
 
-export function findAvailablePort(startPort: number): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer()
-    server.on('error', (err) => {
-      if (startPort <= 65535) {
-        resolve(findAvailablePort(startPort + 1))
-      } else {
-        reject(err)
-      }
-    })
-    server.on('listening', () => {
-      server.close(() => {
-        resolve(startPort)
-      })
-    })
-    server.listen(startPort, '127.0.0.1')
-  })
+async function listenAvailable(server: net.Server, port: number, host: string): Promise<number> {
+  for (;;) {
+    try {
+      server.listen(port, host)
+      await once(server, 'listening')
+      return (server.address() as net.AddressInfo).port
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException
+      if (code === 'EADDRINUSE' && port > 0 && port < 65535) port++
+      // Windows can reserve whole port ranges. Let the OS pick a free port once.
+      else if (code === 'EACCES' && port > 0) port = 0
+      else throw error
+    }
+  }
 }
 
-let pacServer: http.Server
+export async function findAvailablePort(startPort: number): Promise<number> {
+  const server = net.createServer()
+  const port = await listenAvailable(server, startPort, '127.0.0.1')
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  return port
+}
 
-export async function startPacServer(): Promise<void> {
-  await stopPacServer()
+let pacServer: http.Server | undefined
+let pacPending = Promise.resolve()
+
+// Serialize start/stop so a late DNS lookup cannot leave an orphan PAC listener.
+function setPacServer(enabled: boolean): Promise<void> {
+  const update = pacPending.then(() => configurePacServer(enabled))
+  pacPending = update.catch(() => {})
+  return update
+}
+
+export function startPacServer(): Promise<void> {
+  return setPacServer(true)
+}
+
+export function stopPacServer(): Promise<void> {
+  return setPacServer(false)
+}
+
+async function configurePacServer(enabled: boolean): Promise<void> {
+  pacServer?.close()
+  pacServer = undefined
+  pacPort = 0
+  if (!enabled) return
   const { sysProxy } = await getAppConfig()
   const { mode = 'manual', host: cHost, pacScript } = sysProxy
   if (mode !== 'auto') {
@@ -103,19 +128,12 @@ export async function startPacServer(): Promise<void> {
   let script = pacScript || defaultPacScript
   const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
   script = script.replaceAll('%mixed-port%', port.toString())
-  pacPort = await findAvailablePort(10000)
-  pacServer = http
-    .createServer(async (_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' })
-      res.end(script)
-    })
-    .listen(pacPort, host)
-}
-
-export async function stopPacServer(): Promise<void> {
-  if (pacServer) {
-    pacServer.close()
-  }
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' })
+    res.end(script)
+  })
+  pacPort = await listenAvailable(server, 10000, host)
+  pacServer = server
 }
 
 export async function startSubStoreFrontendServer(): Promise<void> {
@@ -150,8 +168,6 @@ export async function startSubStoreBackendServer(): Promise<void> {
     await stopSubStoreBackendServer()
     subStorePort = await findAvailablePort(38324)
     const icon = nativeImage.createFromPath(subStoreIcon)
-    const stdout = createWriteStream(substoreLogPath(), { flags: 'a' })
-    const stderr = createWriteStream(substoreLogPath(), { flags: 'a' })
     const env = {
       SUB_STORE_BACKEND_API_PORT: subStorePort.toString(),
       SUB_STORE_BACKEND_API_HOST: subStoreHost,
@@ -165,6 +181,9 @@ export async function startSubStoreBackendServer(): Promise<void> {
       SUB_STORE_MMDB_ASN_PATH: path.join(mihomoWorkDir(), 'ASN.mmdb')
     }
     subStoreBackendWorker = new Worker(path.join(resourcesFilesDir(), 'sub-store.bundle.js'), {
+      // Node would otherwise also pipe both worker streams to the host's stdio.
+      stdout: true,
+      stderr: true,
       env: useProxyInSubStore
         ? {
             ...env,
@@ -174,10 +193,15 @@ export async function startSubStoreBackendServer(): Promise<void> {
           }
         : env
     })
-    subStoreBackendWorker.stdout.pipe(stdout)
-    subStoreBackendWorker.stderr.pipe(stderr)
     const worker = subStoreBackendWorker
-    worker.once('error', (error) => console.error('Sub-Store worker failed', error.message))
+    const log = substoreLogPath()
+    pipeToLog(worker.stdout, log)
+    pipeToLog(worker.stderr, log)
+    worker.once('error', (error) => {
+      void writeFile(log, `Sub-Store worker failed: ${error.message}\n`, { flag: 'a' }).catch(
+        () => {}
+      )
+    })
     worker.once('exit', () => {
       if (subStoreBackendWorker === worker) subStoreBackendWorker = undefined
     })
