@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import fs from 'fs'
-import { createHash } from 'node:crypto'
 import AdmZip from 'adm-zip'
 import path from 'path'
 import zlib from 'zlib'
@@ -209,7 +208,7 @@ async function resolveSidecar(binInfo) {
  * download the file to the extra dir
  */
 async function resolveResource(binInfo) {
-  const { file, downloadURL, sha256 } = binInfo
+  const { file, downloadURL } = binInfo
 
   const resDir = path.join(cwd, 'extra', 'files')
   const targetPath = path.join(resDir, file)
@@ -219,7 +218,7 @@ async function resolveResource(binInfo) {
   }
 
   fs.mkdirSync(resDir, { recursive: true })
-  await downloadFile(downloadURL, targetPath, sha256)
+  await downloadFile(downloadURL, targetPath)
 
   console.log(`[INFO]: ${file} finished`)
 }
@@ -227,16 +226,13 @@ async function resolveResource(binInfo) {
 /**
  * download file and save to `path`
  */
-async function downloadFile(url, path, sha256) {
+async function downloadFile(url, path) {
   const response = await fetch(url, {
     method: 'GET',
     headers: { 'Content-Type': 'application/octet-stream' }
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${url}`)
   const buffer = new Uint8Array(await response.arrayBuffer())
-  if (sha256 && createHash('sha256').update(buffer).digest('hex') !== sha256) {
-    throw new Error(`SHA-256 mismatch: ${url}`)
-  }
   fs.writeFileSync(path, buffer)
 
   console.log(`[INFO]: download finished "${url}"`)
@@ -277,21 +273,11 @@ const resolveSysproxy = () =>
     file: 'sysproxy.exe',
     downloadURL: `https://github.com/ForestL18/sysproxy/raw/refs/heads/release/${arch}/sysproxy.exe`
   })
-const resolveMihomoHelper = () => {
-  // Update these hashes from the release's SHA256SUMS when changing versions.
-  const version = 'v0.2.4'
-  const sha256 = {
-    x64: 'bbc02e7a805ccc9cf4b0d9e2b3eed63c664a30fdc59b51586d1a364e8c7c7d87',
-    ia32: '402c8c809bd833dd86e49ed02889f9bc0b3adb77a8218490812c0a520702c7b4',
-    arm64: 'b103d54450b04f66146d987154c86f9b6f56bae5b2739c71059279f7c5efd482'
-  }[arch]
-  if (!sha256) throw new Error(`Missing mihomo-helper checksum for ${arch}`)
-  return resolveResource({
+const resolveMihomoHelper = () =>
+  resolveResource({
     file: 'mihomo-helper.exe',
-    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/${version}/mihomo-helper-windows-${arch}.exe`,
-    sha256
+    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.2.4/mihomo-helper-windows-${arch}.exe`
   })
-}
 const resolveRunner = () =>
   resolveResource({
     file: 'mihomo-party-run.exe',

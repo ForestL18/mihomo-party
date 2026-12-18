@@ -40,6 +40,6 @@
 
 Party 使用 [mihomo-helper v0.2.4](https://github.com/ForestL18/mihomo-helper/releases/tag/v0.2.4) 的[交接协议](https://github.com/ForestL18/mihomo-helper/blob/v0.2.4/PROTOCOL.md)。独立内核使用专属控制管道，Windows 为当前用户加密保存进程身份和会话信息。恢复时 Party 验证内核并连通原控制器，随后收回托盘并重新安排订阅刷新。订阅内容未变时不会重启内核。恢复或停止失败时会保留记录供重试。升级前请先恢复窗口并完整退出旧版 Party。旧版只保存 PID 的进程记录无法证明身份，若提示进程仍在运行，请先退出对应的旧内核或流量监视器。
 
-Windows 打包先执行 `pnpm prepare --x64`，再执行 `pnpm build:win --x64`。ARM64 和 32 位构建请将两条命令的架构参数同时替换为 `--arm64` 或 `--ia32`。本地和 GitHub Actions 均由 `prepare` 下载对应架构的 Helper 发布包，按脚本中固定的 SHA-256 校验后写入 `extra/files/mihomo-helper.exe`，无需安装 Rust。
+Windows 打包先执行 `pnpm prepare --x64`，再执行 `pnpm build:win --x64`。ARM64 和 32 位构建请将两条命令的架构参数同时替换为 `--arm64` 或 `--ia32`。本地和 GitHub Actions 均由 `prepare` 下载对应架构的 Helper 发布包，并写入 `extra/files/mihomo-helper.exe`，无需安装 Rust。
 
 使用 Node.js 24 安装项目依赖后，执行 `node --test "scripts/*.test.mjs"`，可检查启动与退出、托盘交接、订阅刷新、日志、PAC 和内存策略。
