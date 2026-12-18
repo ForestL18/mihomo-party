@@ -1,5 +1,5 @@
+import { lightPageFromArgs, NativeSessionError } from './resolve/nativeLight'
 import { lightDelaySeconds } from '../shared/light-delay'
-import { trimIdleWorkingSet } from './resolve/nativeLight'
 import yaml from 'yaml'
 import { setWindowCollection } from './core/mihomoApi'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -170,6 +170,17 @@ if (process.platform === 'win32' && !exePath().startsWith('C')) {
 const initPromise = init()
 
 app.on('second-instance', async (_event, commandline) => {
+  const page = lightPageFromArgs(commandline)
+  if (page) {
+    lightPage = page
+    lastHash = '#/' + page
+    const contents = mainWindow?.webContents
+    showMainWindow()
+    if (contents) {
+      await contents.executeJavaScript(`location.hash = ${JSON.stringify(lastHash)}`)
+    }
+    return
+  }
   showMainWindow()
   const url = commandline.pop()
   if (url) {
@@ -242,6 +253,11 @@ app.whenReady().then(async () => {
     })
   } catch (e) {
     dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
+    if (e instanceof NativeSessionError) {
+      // Leave the existing tray, proxy settings and core intact for a retry.
+      app.exit(1)
+      return
+    }
   }
   try {
     await startMonitor()
@@ -303,10 +319,8 @@ async function handleDeepLink(url: string): Promise<void> {
 app.on('window-all-closed', () => {})
 
 let released = false
-const lightPage = process.argv.find((arg) =>
-  /^--light-page=(proxies|sysproxy|tun|settings|connections)$/.test(arg)
-)
-let lastHash = lightPage ? '#/' + lightPage.split('=')[1] : ''
+let lightPage = lightPageFromArgs(process.argv)
+let lastHash = lightPage ? '#/' + lightPage : ''
 let wasPinned = false
 
 function cancelIdle(): void {
@@ -355,7 +369,6 @@ function scheduleIdle(win: BrowserWindow, config: IAppConfig): void {
       released = true
       win.destroy()
       console.info('[energy-saver] Main window released')
-      if (config.trimIdleWorkingSet) trimIdleWorkingSet()
     },
     autoQuitWithoutCore ? lightDelaySeconds(autoQuitWithoutCoreDelay) * 1000 : 60000
   )

@@ -265,7 +265,6 @@ interface IAppConfig {
   deferSubStore?: boolean
   coreMemoryMiB?: number
   disableHardwareAcceleration?: boolean
-  trimIdleWorkingSet?: boolean
   nativeLightMode?: boolean
   releaseIdleWindow?: boolean
   autoQuitWithoutCore?: boolean

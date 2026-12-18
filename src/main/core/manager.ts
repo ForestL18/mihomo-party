@@ -76,28 +76,25 @@ async function waitForController(proc: ChildProcess): Promise<void> {
 }
 
 export async function startOrResumeCore(): Promise<Promise<void>[]> {
-  attached = await takeOverCore()
+  let logLevel: IMihomoConfig['log-level'] | undefined
+  attached = await takeOverCore(async () => {
+    await restoreRuntimeConfig()
+    logLevel = (await getControledMihomoConfig())['log-level']
+    await (await getAxios()).get('/version', { timeout: 3000 })
+  })
   if (!attached) return startCore()
   const identity = attached
-  try {
-    await restoreRuntimeConfig()
-    await (await getAxios()).get('/version', { timeout: 3000 })
-    const config = await getControledMihomoConfig()
-    setStreamCore(config['log-level'] ?? 'info')
-    watchdog = setInterval(() => {
-      try {
-        process.kill(identity.pid, 0)
-      } catch {
-        clearInterval(watchdog)
-        attached = undefined
-        void restartCore()
-      }
-    }, 5000)
-    return [Promise.resolve()]
-  } catch {
-    // Configuration was removed or the controller stopped during takeover.
-    return startCore()
-  }
+  setStreamCore(logLevel ?? 'info')
+  watchdog = setInterval(() => {
+    try {
+      process.kill(identity.pid, 0)
+    } catch {
+      clearInterval(watchdog)
+      attached = undefined
+      void restartCore()
+    }
+  }, 5000)
+  return [Promise.resolve()]
 }
 
 let retry = 10
@@ -311,13 +308,14 @@ export async function quitWithoutCore(): Promise<void> {
   handingOff = true
   try {
     const config = await getAppConfig()
-    if (config.nativeLightMode && hasNativeHelper()) {
-      const pid = attached?.pid ?? (independent ? child?.pid : undefined)
-      if (!pid) throw new Error(i18next.t('common.notification.restartRequired'))
+    if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
+      if (!hasNativeHelper()) throw new Error(i18next.t('settings.nativeLightMissing'))
+      const target = attached ?? (independent ? child?.pid : undefined)
+      if (!target) throw new Error(i18next.t('common.notification.restartRequired'))
       if (needsBackgroundServices(config)) {
         throw new Error(i18next.t('settings.lightDependencies'))
       }
-      await launchLightTray(pid, config.language ?? 'en-US')
+      await launchLightTray(target, config.language ?? 'en-US')
     } else {
       await keepCoreAlive()
     }

@@ -136,23 +136,21 @@ const GeneralConfig: React.FC = () => {
           />
         </SettingItem>
         {platform === 'win32' &&
-          (['disableHardwareAcceleration', 'trimIdleWorkingSet', 'nativeLightMode'] as const).map(
-            (key) => (
-              <SettingItem
-                key={key}
-                title={t('settings.' + key)}
-                help={t('settings.' + key + 'Tooltip')}
-                divider
-              >
-                <Switch
-                  size="sm"
-                  aria-label={t('settings.' + key)}
-                  isSelected={appConfig?.[key] === true}
-                  onValueChange={(value) => patchAppConfig({ [key]: value })}
-                />
-              </SettingItem>
-            )
-          )}
+          (['disableHardwareAcceleration', 'nativeLightMode'] as const).map((key) => (
+            <SettingItem
+              key={key}
+              title={t('settings.' + key)}
+              help={t('settings.' + key + 'Tooltip')}
+              divider
+            >
+              <Switch
+                size="sm"
+                aria-label={t('settings.' + key)}
+                isSelected={appConfig?.[key] === true}
+                onValueChange={(value) => patchAppConfig({ [key]: value })}
+              />
+            </SettingItem>
+          ))}
         <SettingItem
           title={t('settings.releaseIdleWindow')}
           help={t('settings.releaseIdleWindowTooltip')}

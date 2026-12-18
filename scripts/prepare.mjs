@@ -238,14 +238,6 @@ async function downloadFile(url, path) {
   console.log(`[INFO]: download finished "${url}"`)
 }
 
-const resolveMihomoHelper = async () => {
-  await resolveResource({
-    file: 'mihomo-helper.exe',
-    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.1.0/mihomo-helper-windows-${arch}.exe`
-  })
-  // fs.rmSync(path.join(cwd, 'extra', 'files', 'mihomo-helper.exe'), { force: true })
-}
-
 const resolveMmdb = () =>
   resolveResource({
     file: 'country.mmdb',
@@ -280,6 +272,11 @@ const resolveSysproxy = () =>
   resolveResource({
     file: 'sysproxy.exe',
     downloadURL: `https://github.com/ForestL18/sysproxy/raw/refs/heads/release/${arch}/sysproxy.exe`
+  })
+const resolveMihomoHelper = () =>
+  resolveResource({
+    file: 'mihomo-helper.exe',
+    downloadURL: `https://github.com/ForestL18/mihomo-helper/releases/download/v0.2.1/mihomo-helper-windows-${arch}.exe`
   })
 const resolveRunner = () =>
   resolveResource({

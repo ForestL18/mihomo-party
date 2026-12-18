@@ -1,98 +1,144 @@
-import { execFile, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
+import { t } from 'i18next'
 import { dataDir, resourcesFilesDir } from '../utils/dirs'
+import {
+  control,
+  handoff,
+  inspectCore,
+  stopCoreProcess,
+  validateSession,
+  type CoreIdentity,
+  type Session
+} from './helperProtocol'
 
-const run = promisify(execFile)
+export type { CoreIdentity }
+export class NativeSessionError extends Error {}
+
 const helper = (): string => join(resourcesFilesDir(), 'mihomo-helper.exe')
-const marker = (): string => join(dataDir(), 'light-core.json')
-export interface CoreIdentity {
-  pid: number
-  stamp: string
+const appId = (): string =>
+  'mihomo-party-' + createHash('sha256').update(dataDir().toLowerCase()).digest('hex').slice(0, 24)
+// Keep keys local to the Windows user even for portable installations.
+const sessionFile = (): string => join(app.getPath('userData'), appId() + '.session')
+
+const pages = ['proxies', 'sysproxy', 'tun', 'connections', 'settings']
+
+export function lightPageFromArgs(args: string[]): string | undefined {
+  return pages.find((id) => args.includes('--light-page=' + id))
 }
 
 export function hasNativeHelper(): boolean {
   return process.platform === 'win32' && app.isPackaged && existsSync(helper())
 }
 
-export function trimIdleWorkingSet(): void {
-  if (!hasNativeHelper()) return
-  execFile(helper(), ['trim'], { windowsHide: true, timeout: 5000 }, (error) => {
-    if (error) console.warn('Working set trim failed', error.message)
-  })
-}
-
-async function identify(pid: number): Promise<CoreIdentity> {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid core PID')
-  const { stdout } = await run(helper(), ['identify', String(pid)], {
-    windowsHide: true,
-    timeout: 5000
-  })
-  const stamp = stdout.trim()
-  if (!/^[0-9a-f]{16}$/.test(stamp)) throw new Error('Invalid process creation time')
-  return { pid, stamp }
-}
-
-export async function takeOverCore(): Promise<CoreIdentity | undefined> {
-  if (!hasNativeHelper() || !existsSync(marker())) return
-  const saved: CoreIdentity = JSON.parse(await readFile(marker(), 'utf8'))
-  let current: CoreIdentity | undefined
+async function persist(session: Session): Promise<void> {
+  if (!(await safeStorage.isAsyncEncryptionAvailable()))
+    throw new Error('Windows secure storage unavailable')
+  const data = await safeStorage.encryptStringAsync(JSON.stringify(session))
+  const file = sessionFile()
+  const temp = file + '.' + randomUUID()
   try {
-    current = await identify(saved.pid)
-  } catch (error) {
-    // A dead process is normal after reboot. Never kill an unverified PID.
-    if (![3, 4].includes((error as { code: number }).code)) throw error
+    await writeFile(temp, data, { flag: 'wx', mode: 0o600 })
+    await rename(temp, file)
+  } finally {
+    await rm(temp, { force: true })
   }
-  await rm(marker(), { force: true })
-  if (current && current.stamp === saved.stamp) return current
-  return
 }
 
-export async function stopAttachedCore({ pid, stamp }: CoreIdentity): Promise<void> {
-  await run(helper(), ['stop', String(pid), stamp], { windowsHide: true, timeout: 7000 })
-}
-
-export async function launchLightTray(pid: number, language: string): Promise<void> {
-  const identity = await identify(pid)
-  const file = marker()
-  await writeFile(file, JSON.stringify(identity), { flag: 'wx' })
+function exited(pid: number): boolean {
   try {
-    const tray = spawn(helper(), ['tray', String(pid), identity.stamp, file, language], {
-      detached: true,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore']
-    })
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Native tray timeout')), 5000)
-        const failed = (): void => {
-          clearTimeout(timeout)
-          reject(new Error('Native tray startup failed'))
-        }
-        tray.once('error', failed)
-        tray.once('exit', failed)
-        tray.stdout.setEncoding('utf8')
-        let output = ''
-        tray.stdout.on('data', (chunk) => {
-          output += chunk
-          if (output.trim() === 'ready') {
-            clearTimeout(timeout)
-            tray.off('exit', failed)
-            resolve()
-          }
-        })
-      })
-    } catch (error) {
-      tray.kill()
-      throw error
-    }
-    tray.stdout.destroy()
-    tray.unref()
+    process.kill(pid, 0)
+    return false
   } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+async function resume(prepare: () => Promise<void>): Promise<CoreIdentity | undefined> {
+  const file = sessionFile()
+  if (!existsSync(file)) return
+  const { result } = await safeStorage.decryptStringAsync(await readFile(file))
+  const session: Session = JSON.parse(result)
+  validateSession(session, appId())
+  const { core, helperPid } = session
+  if (exited(core.pid)) {
     await rm(file, { force: true })
+    return
+  }
+  let current: CoreIdentity
+  try {
+    current = await inspectCore(helper(), core.pid)
+  } catch (error) {
+    // The saved PID can have been reassigned to a different application.
+    if ((error as { code?: number }).code === 4 && exited(helperPid)) {
+      await rm(file, { force: true })
+      return
+    }
+    throw error
+  }
+  if (current.stamp !== core.stamp) {
+    await rm(file, { force: true })
+    return
+  }
+  if (!exited(helperPid)) await control(session, 'status')
+  // Keep the native tray alive while restoring the controller. If the helper
+  // crashed, we can still reattach to the independently verified core.
+  await prepare()
+  if (!exited(helperPid)) {
+    try {
+      await control(session, 'release')
+    } catch (error) {
+      if (!exited(helperPid)) throw error
+    }
+  }
+  await rm(file, { force: true })
+  return current
+}
+
+export async function takeOverCore(
+  prepare: () => Promise<void>
+): Promise<CoreIdentity | undefined> {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  try {
+    return await resume(prepare)
+  } catch {
+    // Never expose decrypted session contents in a dialog or start a second core.
+    throw new NativeSessionError(t('settings.nativeLightResumeFailed'))
+  }
+}
+
+export function stopAttachedCore(core: CoreIdentity): Promise<void> {
+  return stopCoreProcess(helper(), core)
+}
+
+export async function launchLightTray(
+  target: number | CoreIdentity,
+  language: string
+): Promise<void> {
+  const core = await inspectCore(helper(), typeof target === 'number' ? target : target.pid)
+  if (typeof target !== 'number' && target.stamp !== core.stamp)
+    throw new Error('Core identity changed before handoff')
+  const tray = {
+    tooltip: 'Mihomo Party',
+    doubleClick: 'proxies',
+    onCoreExit: 'proxies',
+    menu: pages.map((id) => ({
+      id,
+      label: t(id + '.title', { lng: language }),
+      args: ['--light-page=' + id]
+    }))
+  }
+  let saved = false
+  try {
+    await handoff(helper(), core, appId(), tray, async (session) => {
+      await persist(session)
+      saved = true
+    })
+  } catch (error) {
+    if (saved) await rm(sessionFile(), { force: true })
     throw error
   }
 }
