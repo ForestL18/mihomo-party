@@ -10,6 +10,7 @@ import axios from 'axios'
 
 let defaultBypass: string[]
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
+let proxyPending = Promise.resolve()
 const helperSocketPath = '/tmp/mihomo-party-helper.sock'
 const RUN_ONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
 const RUN_ONCE_NAME = 'MihomoPartyResetSysProxy'
@@ -79,9 +80,20 @@ if (process.platform === 'win32')
     '<local>'
   ]
 
-export async function triggerSysProxy(enable: boolean): Promise<void> {
+// Keep the listener and the OS setting in the same queue. In particular, a
+// slow sysproxy.exe must finish before a later disable closes its PAC port.
+export function triggerSysProxy(enable: boolean): Promise<void> {
+  const change = proxyPending.then(() => applySysProxy(enable))
+  proxyPending = change.catch(() => {})
+  return change
+}
+
+async function applySysProxy(enable: boolean): Promise<void> {
+  if (triggerSysProxyTimer) {
+    clearTimeout(triggerSysProxyTimer)
+    triggerSysProxyTimer = null
+  }
   if (!enable) {
-    if (triggerSysProxyTimer) clearTimeout(triggerSysProxyTimer)
     await disableSysProxy()
     return
   }
@@ -89,7 +101,6 @@ export async function triggerSysProxy(enable: boolean): Promise<void> {
     await disableSysProxy()
     await enableSysProxy()
   } else {
-    if (triggerSysProxyTimer) clearTimeout(triggerSysProxyTimer)
     triggerSysProxyTimer = setTimeout(() => {
       triggerSysProxyTimer = null
       void triggerSysProxy(enable).catch(() => {})
@@ -105,6 +116,7 @@ async function enableSysProxy(): Promise<void> {
   const execFilePromise = promisify(execFile)
   switch (mode || 'manual') {
     case 'auto': {
+      if (!pacPort) throw new Error('PAC server is not listening')
       if (process.platform === 'win32') {
         try {
           await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [

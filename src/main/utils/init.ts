@@ -27,7 +27,6 @@ import { mkdir, writeFile, copyFile, rm, readdir } from 'fs/promises'
 import { existsSync } from 'fs'
 import path from 'path'
 import { startSubStoreBackendServer, startSubStoreFrontendServer } from '../resolve/server'
-import { triggerSysProxy } from '../sys/sysproxy'
 import {
   getAppConfig,
   getControledMihomoConfig,
@@ -240,12 +239,5 @@ export async function init(): Promise<void> {
     await startSubStoreFrontendServer()
     await startSubStoreBackendServer()
   }
-  const { sysProxy } = await getAppConfig()
-  try {
-    await triggerSysProxy(sysProxy.enable)
-  } catch {
-    // ignore
-  }
-
   initDeeplink()
 }

@@ -194,24 +194,29 @@ app.on('open-url', async (_event, url) => {
   await handleDeepLink(url)
 })
 
-let quitting = false
-async function quitSafely(): Promise<void> {
-  if (quitting) return
-  quitting = true
+// If shutdown overlaps startup, let the UI finish initializing on a failed
+// stop so the user can still retry. All quit requests share the same result.
+let quitting: Promise<boolean> | undefined
+function quitSafely(): Promise<boolean> {
+  return (quitting ??= shutdown())
+}
+
+async function shutdown(): Promise<boolean> {
   cancelIdle()
   try {
     await stopCore()
   } catch (error) {
     // Leave the running controller, proxy and owner intact for a retry.
-    quitting = false
+    quitting = undefined
     dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
-    return
+    return false
   }
   if (!sysProxyDisabled) {
     await triggerSysProxy(false).catch(() => disableSysProxySync())
     sysProxyDisabled = true
   }
   app.exit()
+  return true
 }
 
 app.on('before-quit', (event) => {
@@ -258,15 +263,19 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
-  if (quitting) return
+  if (await quitting) return
   try {
     const resumed = await startOrResumeCore()
-    if (quitting) return
+    // A failed takeover must leave the previous owner's system proxy alone.
+    const { sysProxy } = await getAppConfig()
+    if (await quitting) return
+    await triggerSysProxy(sysProxy.enable).catch(() => {})
+    if (await quitting) return
     void initProfileUpdater(resumed).catch((error) => {
       dialog.showErrorBox(i18next.t('common.error.initFailed'), String(error))
     })
   } catch (e) {
-    if (quitting) return
+    if (await quitting) return
     dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
     if (e instanceof NativeSessionError) {
       // Leave the existing tray, proxy settings and core intact for a retry.

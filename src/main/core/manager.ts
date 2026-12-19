@@ -127,7 +127,6 @@ export function startOrResumeCore(): Promise<boolean> {
       return false
     }
     owner = recovered
-    if (closing) return true
     setStreamCore(logLevel ?? 'info')
     watchdog = setInterval(() => {
       if (exited(recovered.pid)) recoverIfCurrent(() => owner === recovered)
