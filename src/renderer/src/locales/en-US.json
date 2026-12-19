@@ -48,6 +48,7 @@
   "settings.lightDependencies": "PAC, Sub-Store schedules and LAN sharing need the main process. Use Memory saver instead.",
   "settings.nativeLightMissing": "Cannot enter light mode because mihomo-helper.exe is missing. Please reinstall the app.",
   "settings.nativeLightResumeFailed": "Could not resume light mode safely. The session was kept. Check the core and native tray, then try again.",
+  "settings.nativeLightUntrackedCore": "Could not confirm that the previous independent core exited. To avoid starting a second core, check the Mihomo and tray processes for this installation and retry after they exit.",
   "settings.nativeLightMode": "Use native tray in light mode",
   "settings.nativeLightModeTooltip": "Experimental. Restart the app to apply this change.",
   "settings.hideNativeTrayIcon": "Hide tray icon in light mode",

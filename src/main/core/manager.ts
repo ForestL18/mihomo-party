@@ -67,6 +67,7 @@ let owner: OwnedCore | undefined
 let watchdog: NodeJS.Timeout | undefined
 let handingOff = false
 let closing = false
+let ownershipChecked = false
 let pending = Promise.resolve()
 
 // A delayed close from an old process must never restart its replacement.
@@ -120,6 +121,7 @@ export function startOrResumeCore(): Promise<boolean> {
       await restoreRuntimeConfig()
       logLevel = (await getControledMihomoConfig())['log-level']
     })
+    ownershipChecked = true
     if (!recovered) {
       await startCore()
       return false
@@ -140,6 +142,8 @@ function checkNotClosing(): void {
 
 async function startCore(detached = false): Promise<void> {
   checkNotClosing()
+  // File watchers and deep links can arrive before session recovery finishes.
+  if (!ownershipChecked) throw new Error('Core ownership has not been checked')
   const {
     core = 'mihomo',
     autoSetDNS = true,

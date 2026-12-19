@@ -189,6 +189,14 @@ test('delayed initialization cannot reopen a closed manager', async (t) => {
   assert.equal(state.children.length, 0)
 })
 
+test('an early restart cannot skip the startup ownership check', async (t) => {
+  const state = await fixture(t)
+  await assert.rejects(manager.restartCore({ throwOnError: true }), /ownership/)
+  assert.equal(state.children.length, 0)
+  await manager.startOrResumeCore()
+  assert.equal(state.children.length, 1)
+})
+
 for (const step of ['generate', 'reserve']) {
   test('shutdown cancels an in-flight restart during ' + step, async (t) => {
     const state = await fixture(t)

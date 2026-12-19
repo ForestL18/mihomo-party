@@ -24,6 +24,7 @@ const dependencies = `
   export const t = key => key
   export const dataDir = () => state().dir
   export const resourcesFilesDir = dataDir
+  export const mihomoCorePath = name=>'C:/Party/sidecar/'+name+'.exe'
   export const inspectCore = async (_helper,pid) => ({pid,stamp:state().stamp})
   export const stopCoreProcess = async () => {
     if (state().error) throw Object.assign(new Error('stop failed'),{code:state().error})
@@ -34,8 +35,8 @@ const dependencies = `
     await persist(session,new AbortController().signal)
     if (state().failCommit) throw new Error('lost commit')
   }
-  export const execFile = (_exe,_args,_options,callback) =>
-    callback(null,{stdout:state().tasks})
+  export const execFile = (exe,_args,_options,callback) =>
+    callback(null,{stdout:exe.endsWith('tasklist.exe') ? state().tasks : state().processes})
   export { validateSession } from '${new URL('../src/main/resolve/helperProtocol.ts', import.meta.url)}'
 `
 
@@ -164,4 +165,36 @@ test('an interrupted spawn is not overwritten while a possible owner is alive', 
   state.tasks = '"System","4"'
   assert.equal(await light.takeOverCore(assert.fail), undefined)
   await light.reserveIndependentCore()
+})
+
+test('missing session blocks an orphan on a private pipe without affecting other installs', async (t) => {
+  const { state, file } = await fixture(t)
+  await light.forgetCore()
+  state.tasks = '"mihomo-alpha.exe","544"'
+  const exe = 'c:\\PARTY\\sidecar\\mihomo-alpha.exe'
+  const pipe = '\\\\.\\pipe\\MihomoParty\\mihomo'
+  const args =
+    '"mihomo-alpha.exe" -d "C:\\Party Data" -ext-ctl-pipe "' + pipe + '-' + 'a'.repeat(32) + '"'
+  const processList = (ExecutablePath, CommandLine) =>
+    JSON.stringify([{ ExecutablePath, CommandLine }])
+  for (const result of [
+    processList(exe, args),
+    processList(exe, null),
+    processList(null, args),
+    ''
+  ]) {
+    state.processes = result
+    await assert.rejects(light.takeOverCore(assert.fail), /nativeLightUntrackedCore/)
+    await assert.rejects(readFile(file), { code: 'ENOENT' })
+  }
+  for (const result of [
+    processList('C:/Another/sidecar/mihomo-alpha.exe', args),
+    processList(exe, 'mihomo-alpha.exe -ext-ctl-pipe ' + pipe),
+    processList(exe, 'mihomo-alpha.exe -t -f test.yaml'),
+    '[]'
+  ]) {
+    state.processes = result
+    assert.equal(await light.takeOverCore(assert.fail), undefined)
+  }
+  assert.deepEqual(state.calls, [])
 })

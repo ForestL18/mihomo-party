@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, renameSync } from 'node:fs'
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { join, win32 } from 'node:path'
 import { promisify } from 'node:util'
 import { app, safeStorage } from 'electron'
 import { t } from 'i18next'
-import { dataDir, resourcesFilesDir } from '../utils/dirs'
+import { dataDir, mihomoCorePath, resourcesFilesDir } from '../utils/dirs'
 import {
   control,
   handoff,
@@ -106,15 +106,63 @@ export function exited(pid: number): boolean {
   }
 }
 
-// Only used when credentials cannot be read. Keep the encrypted file if any
-// possible owner is still alive or enumeration fails. Never signal a guessed PID.
-async function quarantineIfInactive(file: string): Promise<void> {
+async function taskList(): Promise<string> {
   const { stdout } = await promisify(execFile)(
     join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe'),
     ['/FO', 'CSV', '/NH'],
     { windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024 }
   )
-  if (!/^"[^"]+","\d+"/m.test(stdout) || /^"mihomo(?:-alpha|-helper)?\.exe",/im.test(stdout))
+  if (!/^"[^"]+","\d+"/m.test(stdout)) throw new Error('Cannot enumerate processes')
+  return stdout
+}
+
+// An independent core listens on a random pipe. Losing the session file also
+// loses the pipe name, so checking the default controller alone is insufficient.
+async function assertNoIndependentCore(): Promise<void> {
+  if (!/^"mihomo(?:-alpha)?\.exe",/im.test(await taskList())) return
+  const { stdout } = await promisify(execFile)(
+    join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      [
+        "$ErrorActionPreference = 'Stop'",
+        '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+        "$cores = Get-CimInstance Win32_Process -Filter \"Name='mihomo.exe' OR Name='mihomo-alpha.exe'\" | Select-Object ExecutablePath,CommandLine",
+        'ConvertTo-Json -InputObject @($cores) -Compress'
+      ].join('\n')
+    ],
+    { windowsHide: true, timeout: 5000 }
+  )
+  const cores = JSON.parse(stdout)
+  if (!Array.isArray(cores)) throw new Error('Cannot inspect running cores')
+  const paths = await Promise.all(
+    ['mihomo', 'mihomo-alpha'].map((name) => {
+      const path = mihomoCorePath(name)
+      return realpath(path).catch(() => path)
+    })
+  )
+  for (const { ExecutablePath: path, CommandLine: args } of cores) {
+    if (path) {
+      const actual = await realpath(path).catch(() => path)
+      if (!paths.some((exe) => win32.relative(exe, actual) === '')) continue
+    }
+    // The legacy detached core uses the unsuffixed pipe and its own core.pid.
+    if (
+      typeof args !== 'string' ||
+      !args.trim() ||
+      /(?:^|\s)"?-ext-ctl-pipe"?\s+"?\\\\\.\\pipe\\MihomoParty\\mihomo-[a-f0-9]{32}"?(?:\s|$)/i.test(
+        args
+      )
+    )
+      throw new Error('Possible independent core is still running')
+  }
+}
+
+// Keep unreadable credentials if a possible owner is alive or enumeration fails.
+async function quarantineIfInactive(file: string): Promise<void> {
+  if (/^"mihomo(?:-alpha|-helper)?\.exe",/im.test(await taskList()))
     throw new Error('Cannot confirm that the previous session ended')
   await rename(file, file + '.invalid-' + randomUUID())
 }
@@ -136,8 +184,11 @@ function validateRecord(saved: Saved): void {
 
 async function resume(prepare: (id?: string) => Promise<void>): Promise<OwnedCore | undefined> {
   const file = sessionFile()
-  if (!existsSync(file)) return
-  const bytes = await readFile(file)
+  const bytes = await readFile(file).catch((error) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+  if (!bytes) return
   if (!bytes.length) {
     await quarantineIfInactive(file)
     return
@@ -192,9 +243,16 @@ export async function takeOverCore(
 ): Promise<OwnedCore | undefined> {
   if (process.platform !== 'win32' || !app.isPackaged) return
   try {
-    return await resume(prepare)
+    const core = await resume(prepare)
+    if (core) return core
   } catch {
     throw new NativeSessionError(t('settings.nativeLightResumeFailed'))
+  }
+  try {
+    await assertNoIndependentCore()
+    return undefined
+  } catch {
+    throw new NativeSessionError(t('settings.nativeLightUntrackedCore'))
   }
 }
 

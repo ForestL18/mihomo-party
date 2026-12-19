@@ -48,6 +48,7 @@
   "settings.lightDependencies": "PAC、Sub-Store 定时任务或局域网共享依赖主进程，请改用省内存模式。",
   "settings.nativeLightMissing": "未找到 mihomo-helper.exe，已取消进入轻量模式。请重新安装应用。",
   "settings.nativeLightResumeFailed": "无法安全接回轻量模式会话。已保留会话，请检查内核和原生托盘状态后重试。",
+  "settings.nativeLightUntrackedCore": "无法确认上次运行的独立内核已退出。为避免重复启动，请检查本安装目录下的 Mihomo 内核和托盘进程，确认退出后重试。",
   "settings.nativeLightMode": "轻量模式使用原生托盘",
   "settings.nativeLightModeTooltip": "实验性，重启应用生效。",
   "settings.hideNativeTrayIcon": "轻量模式隐藏托盘图标",
