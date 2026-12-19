@@ -42,7 +42,7 @@ import {
   patchControledMihomoConfig
 } from '../config'
 import { app, dialog, ipcMain, net } from 'electron'
-import { getAxios, setStreamCore, patchMihomoConfig } from './mihomoApi'
+import { getAxios, setStreamCore } from './mihomoApi'
 import chokidar from 'chokidar'
 import { rm, writeFile } from 'fs/promises'
 import { promisify } from 'util'
@@ -255,7 +255,6 @@ async function startCore(detached = false): Promise<void> {
       proc.unref()
       return
     }
-    await patchMihomoConfig({ 'log-level': logLevel })
     if (!running(proc)) throw new Error('Mihomo exited during startup')
     proc.once('exit', (code, signal) => {
       log(`Core closed, code: ${code}, signal: ${signal}`)
