@@ -25,7 +25,7 @@ import {
   useSensors,
   DragEndEvent
 } from '@dnd-kit/core'
-import { SortableContext } from '@dnd-kit/sortable'
+import { arrayMove, SortableContext } from '@dnd-kit/sortable'
 import { FaPlus } from 'react-icons/fa6'
 import { IoMdRefresh } from 'react-icons/io'
 import SubStoreIcon from '@renderer/components/base/substore-icon'
@@ -37,7 +37,7 @@ const Profiles: React.FC = () => {
   const { t } = useTranslation()
   const {
     profileConfig,
-    setProfileConfig,
+    reorderProfiles,
     addProfileItem,
     updateProfileItem,
     removeProfileItem,
@@ -133,17 +133,13 @@ const Profiles: React.FC = () => {
 
   const onDragEnd = async (event: DragEndEvent): Promise<void> => {
     const { active, over } = event
-    if (over) {
-      if (active.id !== over.id) {
-        const newOrder = sortedItems.slice()
-        const activeIndex = newOrder.findIndex((item) => item.id === active.id)
-        const overIndex = newOrder.findIndex((item) => item.id === over.id)
-        newOrder.splice(activeIndex, 1)
-        newOrder.splice(overIndex, 0, items[activeIndex])
-        setSortedItems(newOrder)
-        await setProfileConfig({ current, items: newOrder })
-      }
-    }
+    if (!over || active.id === over.id) return
+    const from = sortedItems.findIndex((item) => item.id === active.id)
+    const to = sortedItems.findIndex((item) => item.id === over.id)
+    if (from < 0 || to < 0) return
+    const newOrder = arrayMove(sortedItems, from, to)
+    setSortedItems(newOrder)
+    await reorderProfiles(newOrder.map((item) => item.id))
   }
 
   const handleInputKeyUp = useCallback(

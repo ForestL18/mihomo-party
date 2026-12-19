@@ -92,7 +92,11 @@ async function fixture(t, interval = 60) {
     delete globalThis.profileFixture
     await rm(directory, { recursive: true, force: true })
   })
-  await profiles.setProfileConfig({ current: sub.id, items: [{ ...sub, interval }, other] })
+  await writeFile(
+    state.file('config'),
+    JSON.stringify({ current: sub.id, items: [{ ...sub, interval }, other] })
+  )
+  await profiles.getProfileConfig(true)
   await writeFile(state.file(sub.id), 'unchanged')
   return state
 }
@@ -250,7 +254,8 @@ test('local profile creation, import and editing retain file content', async (t)
   const state = await fixture(t)
   const created = await profiles.createProfile({ id: 'draft', type: 'local', file: 'draft text' })
   assert.equal(await profiles.getProfileStr(created.id), 'draft text')
-  await profiles.setProfileConfig({ items: [] })
+  await writeFile(state.file('config'), 'items: []')
+  await profiles.getProfileConfig(true)
   await profiles.addProfileItem({ name: 'New', type: 'local', file: 'rules: []' })
   const saved = await profiles.getProfileConfig(true)
   assert.equal(saved.items.length, 1)
@@ -261,4 +266,48 @@ test('local profile creation, import and editing retain file content', async (t)
   assert.equal(state.restarts, 1)
   await profiles.setProfileStr(saved.current, 'rules: [MATCH,DIRECT]')
   assert.equal(state.restarts, 2)
+})
+
+test('a reorder queued during deletion cannot reinsert the removed profile', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater(true)
+  const staleOrder = [other.id, sub.id]
+  let reorder
+  state.restart = async () => {
+    reorder = profiles.reorderProfiles(staleOrder)
+  }
+  await profiles.removeProfileItem(sub.id)
+  assert.ok(reorder)
+  await reorder
+  assert.deepEqual(await profiles.getProfileConfig(true), { current: other.id, items: [other] })
+  assert.equal(state.timers.size, 0)
+  await assert.rejects(readFile(state.file(sub.id)), { code: 'ENOENT' })
+})
+
+test('a reorder during a failed switch preserves the rolled-back selection', async (t) => {
+  const state = await fixture(t)
+  let reorder
+  state.restart = async () => {
+    const { items } = await profiles.getProfileConfig()
+    reorder = profiles.reorderProfiles(items.map((item) => item.id).reverse())
+    throw new Error('invalid profile')
+  }
+  await assert.rejects(profiles.changeCurrentProfile(other.id), /invalid profile/)
+  await reorder
+  assert.deepEqual(await profiles.getProfileConfig(true), { current: sub.id, items: [other, sub] })
+})
+
+test('reordering preserves newer edits and imports and ignores unknown or repeated IDs', async (t) => {
+  const state = await fixture(t)
+  await profiles.updateProfileItem({ ...sub, name: 'Edited' })
+  await profiles.addProfileItem({ name: 'Added', type: 'local', file: 'rules: []' })
+  await profiles.reorderProfiles(['missing', other.id, other.id, sub.id])
+  const config = await profiles.getProfileConfig(true)
+  assert.equal(config.current, sub.id)
+  assert.deepEqual(
+    config.items.map((item) => item.name),
+    [other.name, 'Edited', 'Added']
+  )
+  assert.equal(state.restarts, 0)
+  assert.equal(state.timers.size, 1)
 })

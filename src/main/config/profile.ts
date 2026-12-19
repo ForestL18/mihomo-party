@@ -37,8 +37,19 @@ async function saveConfig(config: IProfileConfig): Promise<void> {
   profileConfig = config
 }
 
-export function setProfileConfig(config: IProfileConfig): Promise<void> {
-  return commit(() => saveConfig(config))
+export function reorderProfiles(ids: string[]): Promise<void> {
+  return commit(async () => {
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string'))
+      throw new Error('Invalid profile order')
+    // The renderer may have started dragging before a deletion, refresh or
+    // rollback. Sort only the current records and keep newer additions in order.
+    const config = await getProfileConfig()
+    const rank = new Map(ids.map((id, index) => [id, index]))
+    const items = [...config.items].sort(
+      (a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length)
+    )
+    await saveConfig({ ...config, items })
+  })
 }
 
 export async function getProfileItem(id: string | undefined): Promise<IProfileItem | undefined> {

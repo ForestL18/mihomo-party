@@ -125,8 +125,8 @@ export async function getProfileConfig(force = false): Promise<IProfileConfig> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getProfileConfig', force))
 }
 
-export async function setProfileConfig(config: IProfileConfig): Promise<void> {
-  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('setProfileConfig', config))
+export async function reorderProfiles(ids: string[]): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('reorderProfiles', ids))
 }
 
 export async function getCurrentProfileItem(): Promise<IProfileItem> {

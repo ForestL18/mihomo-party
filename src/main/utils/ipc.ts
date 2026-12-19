@@ -36,7 +36,7 @@ import {
   setFileStr,
   setProfileStr,
   updateProfileItem,
-  setProfileConfig,
+  reorderProfiles,
   getOverrideConfig,
   setOverrideConfig,
   getOverrideItem,
@@ -161,7 +161,7 @@ export function registerIpcMainHandlers(): void {
     ipcErrorWrapper(patchControledMihomoConfig)(config)
   )
   ipcMain.handle('getProfileConfig', (_e, force) => ipcErrorWrapper(getProfileConfig)(force))
-  ipcMain.handle('setProfileConfig', (_e, config) => ipcErrorWrapper(setProfileConfig)(config))
+  ipcMain.handle('reorderProfiles', (_e, ids) => ipcErrorWrapper(reorderProfiles)(ids))
   ipcMain.handle('getCurrentProfileItem', ipcErrorWrapper(getCurrentProfileItem))
   ipcMain.handle('getProfileItem', (_e, id) => ipcErrorWrapper(getProfileItem)(id))
   ipcMain.handle('getProfileStr', (_e, id) => ipcErrorWrapper(getProfileStr)(id))

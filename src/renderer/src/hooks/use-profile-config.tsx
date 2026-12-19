@@ -2,7 +2,7 @@ import React, { createContext, useContext, ReactNode } from 'react'
 import useSWR from 'swr'
 import {
   getProfileConfig,
-  setProfileConfig as set,
+  reorderProfiles as reorder,
   addProfileItem as add,
   removeProfileItem as remove,
   updateProfileItem as update,
@@ -11,7 +11,7 @@ import {
 
 interface ProfileConfigContextType {
   profileConfig: IProfileConfig | undefined
-  setProfileConfig: (config: IProfileConfig) => Promise<void>
+  reorderProfiles: (ids: string[]) => Promise<void>
   mutateProfileConfig: () => void
   addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
   updateProfileItem: (item: IProfileItem) => Promise<void>
@@ -26,9 +26,9 @@ export const ProfileConfigProvider: React.FC<{ children: ReactNode }> = ({ child
     getProfileConfig()
   )
 
-  const setProfileConfig = async (config: IProfileConfig): Promise<void> => {
+  const reorderProfiles = async (ids: string[]): Promise<void> => {
     try {
-      await set(config)
+      await reorder(ids)
     } catch (e) {
       alert(e)
     } finally {
@@ -92,7 +92,7 @@ export const ProfileConfigProvider: React.FC<{ children: ReactNode }> = ({ child
     <ProfileConfigContext.Provider
       value={{
         profileConfig,
-        setProfileConfig,
+        reorderProfiles,
         mutateProfileConfig,
         addProfileItem,
         removeProfileItem,

@@ -7,7 +7,7 @@ export {
   getProfileConfig,
   getFileStr,
   setFileStr,
-  setProfileConfig,
+  reorderProfiles,
   addProfileItem,
   removeProfileItem,
   createProfile,
