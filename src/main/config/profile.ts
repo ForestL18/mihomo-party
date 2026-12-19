@@ -217,10 +217,16 @@ async function prepareProfile(
       if (headers['profile-web-page-url']) {
         newItem.home = headers['profile-web-page-url']
       }
-      if (headers['profile-update-interval']) {
-        if (!item.allowFixedInterval) {
-          newItem.interval = parseInt(headers['profile-update-interval']) * 60
-        }
+      // The header is in hours. Keep the previous schedule unless the full
+      // value is valid and its delay can be represented safely in milliseconds.
+      const interval = headers['profile-update-interval']
+      if (
+        !item.allowFixedInterval &&
+        typeof interval === 'string' &&
+        /^\d+$/.test(interval.trim())
+      ) {
+        const minutes = Number(interval) * 60
+        if (minutes > 0 && Number.isSafeInteger(minutes * 60_000)) newItem.interval = minutes
       }
       if (headers['subscription-userinfo']) {
         newItem.extra = parseSubinfo(headers['subscription-userinfo'])

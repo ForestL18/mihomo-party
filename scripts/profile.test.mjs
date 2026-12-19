@@ -311,3 +311,28 @@ test('reordering preserves newer edits and imports and ignores unknown or repeat
   assert.equal(state.restarts, 0)
   assert.equal(state.timers.size, 1)
 })
+
+test('invalid server intervals preserve the saved interval and the next refresh', async (t) => {
+  const state = await fixture(t, 90)
+  await initProfileUpdater(true)
+  for (const value of ['bad', '0', '-1', '2.5', '2h', '0x10', '1e2', '9999999999']) {
+    state.fetch = async () => ({ headers: { 'profile-update-interval': value }, data: 'updated' })
+    await state.fire()
+    assert.equal((await profiles.getProfileConfig(true)).items[0].interval, 90, value)
+    assert.deepEqual([...state.timers.values()], [90 * 60_000], value)
+  }
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'updated')
+})
+
+test('valid server hours respect fixed intervals and still support long periods', async (t) => {
+  const state = await fixture(t)
+  state.fetch = async () => ({ headers: { 'profile-update-interval': ' 720 ' }, data: 'unchanged' })
+  await profiles.updateProfileItem({ ...sub, allowFixedInterval: true })
+  await state.fire()
+  assert.deepEqual([...state.timers.values()], [60 * 60_000])
+  await profiles.updateProfileItem({ ...sub, allowFixedInterval: false })
+  await state.fire()
+  assert.equal((await profiles.getProfileConfig(true)).items[0].interval, 720 * 60)
+  assert.deepEqual([...state.timers.values()], [0x7fffffff])
+  assert.equal(state.restarts, 0)
+})
