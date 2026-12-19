@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import assert from 'node:assert/strict'
+import { ChildProcess } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -7,7 +8,12 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { control, handoff, validateSession } from '../src/main/resolve/helperProtocol.ts'
+import {
+  control,
+  handoff,
+  HandoffUncertainError,
+  validateSession
+} from '../src/main/resolve/helperProtocol.ts'
 
 const appId = 'party-test-' + process.pid
 const core = { pid: 1234, stamp: '01dc0123456789ab' }
@@ -55,6 +61,10 @@ async function fakeHelper(t) {
       }
       if (msg.type !== 'commit' || msg.sessionId !== hello.sessionId ||
           !require('node:fs').existsSync('saved')) process.exit(1)
+      if (hello.tray.tooltip === 'lost-active') {
+        setTimeout(() => process.exit(9), 10000)
+        return process.stdout.end()
+      }
       console.log(JSON.stringify({ ...hello, helperPid: process.pid, type: 'active' }))
     })
   `
@@ -130,6 +140,52 @@ test('an early helper exit cancels pending persistence', { timeout: 3000 }, asyn
   )
   assert(saving.aborted)
 })
+
+for (const killResult of [false, true]) {
+  test(`a lost ACTIVE with an unconfirmed helper exit is uncertain (kill=${killResult})`, async (t) => {
+    const start = await fakeHelper(t)
+    let attempts = 0
+    const server = createServer((socket) => {
+      const challenge = randomBytes(16).toString('hex')
+      socket.write(JSON.stringify({ version: 1, challenge }) + '\n')
+      let request = ''
+      socket.on('data', (chunk) => {
+        request += chunk
+        if (!request.includes('\n')) return
+        assert.equal(JSON.parse(request).type, 'status')
+        attempts++
+        socket.end()
+      })
+    })
+    server.listen('\\\\.\\pipe\\mihomo-helper-v1-' + appId)
+    await once(server, 'listening')
+
+    // Retain the real child handle for cleanup even if handoff never attempts a kill.
+    const spawn = t.mock.method(ChildProcess.prototype, 'spawn')
+    const kill = ChildProcess.prototype.kill
+    const attempt = t.mock.method(ChildProcess.prototype, 'kill', () => killResult)
+    try {
+      await assert.rejects(
+        start('lost-active', () => writeFile('saved', '')),
+        HandoffUncertainError
+      )
+      assert.equal(attempts, 3)
+      assert.equal(attempt.mock.callCount(), 1)
+      const helper = spawn.mock.calls[0].this
+      assert.equal(helper.exitCode, null)
+      assert.equal(helper.signalCode, null)
+    } finally {
+      server.close()
+      const helper = spawn.mock.calls[0]?.this
+      if (helper?.pid && helper.exitCode === null && helper.signalCode === null) {
+        helper.ref()
+        const stopped = once(helper, 'exit')
+        kill.call(helper, 'SIGKILL')
+        await stopped
+      }
+    }
+  })
+}
 
 test('pipe requests use fresh proofs and verify the signed response and core', async (t) => {
   const nonces = new Set()

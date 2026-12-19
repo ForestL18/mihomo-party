@@ -19,7 +19,10 @@ const dependencies = `
       }
       return Buffer.from(value)
     },
-    decryptStringAsync: async bytes=>({ result:bytes.toString() })
+    decryptStringAsync: async bytes=>{
+      if(state().decrypt) await state().decrypt()
+      return {result:bytes.toString()}
+    }
   }
   export const t = key => key
   export const dataDir = () => state().dir
@@ -29,10 +32,15 @@ const dependencies = `
   export const stopCoreProcess = async () => {
     if (state().error) throw Object.assign(new Error('stop failed'),{code:state().error})
   }
-  export const control = async (_session,command) => state().calls.push(command)
+  export const control = async (_session,command) => {
+    state().calls.push(command)
+    if(state().offline) throw new Error('unreachable')
+  }
+  export class HandoffUncertainError extends Error {}
   export const handoff = async (_helper,core,appId,_tray,persist) => {
     const session = { core, appId, helperPid:process.pid, sessionId:'a'.repeat(32) }
     await persist(session,new AbortController().signal)
+    if (state().uncertain) throw new HandoffUncertainError('unconfirmed stop')
     if (state().failCommit) throw new Error('lost commit')
   }
   export const execFile = (exe,_args,_options,callback) =>
@@ -122,6 +130,59 @@ test('failed stops keep ownership unless the Helper verified that the core exite
   }
   state.error = 7
   await light.stopAttachedCore(owner)
+})
+
+test('an uncertain commit keeps credentials for shutdown and prevents a second handoff', async (t) => {
+  const { state, owner, read } = await fixture(t)
+  state.uncertain = true
+  state.offline = true
+  state.tasks = '"mihomo-helper.exe","' + process.pid + '"'
+  await assert.rejects(light.launchLightTray(owner, 'en-US'), /unconfirmed stop/)
+  const saved = await read()
+  assert(saved.sessionId)
+  await assert.rejects(light.releaseLightTray(owner), /unreachable/)
+  await assert.rejects(light.launchLightTray(owner, 'en-US'), /unreachable/)
+  await assert.rejects(light.takeOverCore(assert.fail), light.NativeSessionError)
+  assert.deepEqual(await read(), saved)
+  state.offline = false
+  await light.releaseLightTray(owner)
+  assert.deepEqual(state.calls, ['release', 'release', 'status', 'release'])
+})
+
+test('a reused helper PID cannot block recovery of the verified core', async (t) => {
+  const { state, owner, read } = await fixture(t)
+  await light.launchLightTray(owner, 'en-US')
+  state.offline = true
+  state.tasks = '"other.exe","' + process.pid + '"'
+  const result = await light.takeOverCore(async (id) => state.calls.push(id))
+  assert.deepEqual(result, owner)
+  assert.deepEqual(state.calls, ['status', owner.controllerId])
+  assert.equal((await read()).sessionId, undefined)
+})
+
+test('a stalled decrypt times out without quarantining or consuming the session', async (t) => {
+  const { state, owner, read } = await fixture(t)
+  await light.launchLightTray(owner, 'en-US')
+  const saved = await read()
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  state.decrypt = () => {
+    entered.resolve()
+    return resume.promise
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const failed = assert.rejects(light.takeOverCore(assert.fail), light.NativeSessionError)
+  await entered.promise
+  t.mock.timers.tick(5100)
+  await failed
+  t.mock.timers.reset()
+  assert.deepEqual(await read(), saved)
+  state.decrypt = undefined
+  assert.deepEqual(await light.takeOverCore(async () => {}), owner)
+  resume.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(state.calls, ['status', 'release'])
+  assert.equal((await read()).sessionId, undefined)
 })
 
 test('corrupt sessions are quarantined only if no potential owner is running', async (t) => {

@@ -153,6 +153,10 @@ export async function control(session: Session, type: Command): Promise<void> {
   }
 }
 
+// After COMMIT a still-running helper may already own the tray. Callers must
+// retain its credentials until release or a confirmed exit.
+export class HandoffUncertainError extends Error {}
+
 export async function handoff(
   helper: string,
   core: CoreIdentity,
@@ -210,9 +214,15 @@ export async function handoff(
       }
     }
     child.stdin.destroy()
-    if (child.kill('SIGKILL')) {
-      await once(child, 'exit', { signal: AbortSignal.timeout(1000) }).catch(() => {})
+    try {
+      if (child.kill('SIGKILL')) {
+        await once(child, 'exit', { signal: AbortSignal.timeout(1000) })
+      }
+    } catch {
+      // A failed kill or timed-out wait is not evidence that the helper exited.
     }
+    if (committed && child.exitCode === null && child.signalCode === null)
+      throw new HandoffUncertainError('Cannot confirm native tray shutdown')
     throw error
   } finally {
     clearTimeout(timer)

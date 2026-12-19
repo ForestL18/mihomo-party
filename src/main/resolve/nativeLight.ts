@@ -10,6 +10,7 @@ import { dataDir, mihomoCorePath, resourcesFilesDir } from '../utils/dirs'
 import {
   control,
   handoff,
+  HandoffUncertainError,
   inspectCore,
   stopCoreProcess,
   validateSession,
@@ -40,24 +41,29 @@ export function hasNativeHelper(): boolean {
   return process.platform === 'win32' && app.isPackaged && existsSync(helper())
 }
 
-// The handshake supplies its own deadline. A startup, release or rollback
-// also needs a deadline, even if Windows credential storage stops responding.
-async function persist(record: Saved, signal?: AbortSignal): Promise<void> {
-  if (signal) return publish(record, signal)
+class StorageTimeoutError extends Error {}
+
+async function withStorageTimeout<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController()
   let timer: NodeJS.Timeout | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const error = new Error('Core ownership save timed out')
+      const error = new StorageTimeoutError('Core ownership storage timed out')
       controller.abort(error)
       reject(error)
     }, 5000)
   })
   try {
-    await Promise.race([publish(record, controller.signal), timeout])
+    return await Promise.race([operation(controller.signal), timeout])
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function persist(record: Saved, signal?: AbortSignal): Promise<void> {
+  // The handshake supplies its own deadline.
+  if (signal) return publish(record, signal)
+  return withStorageTimeout((deadline) => publish(record, deadline))
 }
 
 async function publish(record: Saved, signal: AbortSignal): Promise<void> {
@@ -195,10 +201,12 @@ async function resume(prepare: (id?: string) => Promise<void>): Promise<OwnedCor
   }
   let saved: Saved
   try {
-    const { result } = await safeStorage.decryptStringAsync(bytes)
+    const { result } = await withStorageTimeout(() => safeStorage.decryptStringAsync(bytes))
     saved = JSON.parse(result)
     validateRecord(saved)
-  } catch {
+  } catch (error) {
+    // A stalled credential store says nothing about the validity of the file.
+    if (error instanceof StorageTimeoutError) throw error
     await quarantineIfInactive(file)
     return
   }
@@ -228,10 +236,10 @@ async function resume(prepare: (id?: string) => Promise<void>): Promise<OwnedCor
     return
   }
   const session = 'helperPid' in saved ? saved : undefined
-  if (session && !exited(session.helperPid)) await control(session, 'status')
+  const active = session && (await contactTray(session, 'status'))
   await prepare(controllerId)
   if (session) {
-    await release(session)
+    if (active) await contactTray(session, 'release')
     // Keep enough information to recover if Electron itself now crashes.
     await persist({ appId: appId(), core: current, controllerId })
   }
@@ -266,12 +274,20 @@ export async function stopAttachedCore(core: CoreIdentity): Promise<void> {
   }
 }
 
-async function release(session: Session): Promise<void> {
-  if (exited(session.helperPid)) return
+async function contactTray(session: Session, action: 'status' | 'release'): Promise<boolean> {
+  if (exited(session.helperPid)) return false
   try {
-    await control(session, 'release')
+    await control(session, action)
+    return true
   } catch (error) {
-    if (!exited(session.helperPid)) throw error
+    if (exited(session.helperPid)) return false
+    // A different executable can reuse a dead Helper's PID. Only positive
+    // identification of that case allows recovery without a signed reply.
+    for (const [, name, pid] of (await taskList()).matchAll(/^"([^"]+)","(\d+)"/gm)) {
+      if (Number(pid) === session.helperPid && name.toLowerCase() !== 'mihomo-helper.exe')
+        return false
+    }
+    throw error
   }
 }
 
@@ -280,7 +296,7 @@ async function release(session: Session): Promise<void> {
 export async function releaseLightTray(target: OwnedCore): Promise<void> {
   const session = trays.get(target)
   if (!session) return
-  await release(session)
+  await contactTray(session, 'release')
   trays.delete(target)
 }
 
@@ -310,6 +326,7 @@ export async function launchLightTray(
       trays.set(target, session)
     })
   } catch (error) {
+    if (error instanceof HandoffUncertainError) throw error
     if (trays.delete(target)) await persist({ appId: appId(), core, controllerId })
     throw error
   }
