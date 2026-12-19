@@ -5,12 +5,21 @@ import { registerHooks } from 'node:module'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 
 const services = `
   const state=()=>globalThis.managerFixture
   export const hasNativeHelper=()=>true
-  export const launchLightTray=async()=>state().tray++
+  export const launchLightTray=async()=>{
+    state().tray++
+    await state().handoff?.()
+    state().armed=true
+  }
+  export const releaseLightTray=async()=>{
+    if(!state().armed) return
+    if(state().denyRelease) throw new Error('release refused')
+    state().armed=false
+  }
   export const exited=()=>false
   export const takeOverCore=async prepare=>{
     if(state().resume){
@@ -19,11 +28,12 @@ const services = `
     }
   }
   export const stopAttachedCore=async()=>{
+    if(state().armed) throw new Error('Helper still watching')
     if(state().denyStop) throw new Error('stop refused')
     state().stopped++
   }
   export const forgetCore=async()=>state().forgotten++
-  export const reserveIndependentCore=async()=>{}
+  export const reserveIndependentCore=async()=>state().reserve?.()
   export const recordIndependentCore=async(pid,controllerId)=>({pid,controllerId,stamp:'a'.repeat(16)})
   export const saveProcessRecord=async()=>{}
   export const stopRecordedProcess=async()=>{}
@@ -31,7 +41,7 @@ const services = `
   export const logPath=()=>dataDir()+'/test.log'
   export const mihomoCoreDir=()=>'.', mihomoCorePath=dataDir, mihomoTestDir=dataDir,
     mihomoProfileWorkDir=dataDir, mihomoWorkConfigPath=dataDir, mihomoWorkDir=dataDir
-  export const generateProfile=async()=>{}, restoreRuntimeConfig=async()=>{}
+  export const generateProfile=async()=>state().generate?.(), restoreRuntimeConfig=async()=>{}
   export const getAppConfig=async()=>state().config
   export const getControledMihomoConfig=async()=>({})
   export const getProfileConfig=async()=>({})
@@ -40,7 +50,8 @@ const services = `
   export const dialog={showErrorBox:(_,message)=>state().dialogs.push(message)},ipcMain={},net={}
   export const getAxios=async()=>({get:async()=>({version:'1'})})
   export const setStreamCore=()=>{},patchMihomoConfig=async()=>{}
-  export const uploadRuntimeConfig=async()=>{},startMonitor=async()=>{}
+  export const uploadRuntimeConfig=async()=>{},startMonitor=async()=>state().monitor?.()
+  export const stopMonitor=async()=>state().monitorStopped=true
   export const mainWindow=null
   export default {t:key=>key, watch:()=>({on:()=>{}})}
 `
@@ -51,7 +62,7 @@ const childProcess = `
   export const execFile=(_exe,_args,_opts,cb)=>cb(null,'')
   export const spawn=(_exe,args,opts)=>{
     const proc=Object.assign(new ChildProcess(),{
-      pid:process.pid, exitCode:null, signalCode:null, args,opts,
+      pid:process.pid, exitCode:null, signalCode:null, args,opts, unref(){},
       kill(){setImmediate(()=>{this.exitCode=0;this.emit('exit',0,null)})}
     })
     globalThis.managerFixture.children.push(proc)
@@ -64,7 +75,7 @@ const readiness = `
 `
 const hooks = registerHooks({
   resolve(specifier, ctx, next) {
-    if (!ctx.parentURL?.endsWith('/core/manager.ts')) return next(specifier, ctx)
+    if (!ctx.parentURL?.includes('/core/manager.ts?')) return next(specifier, ctx)
     if (['../utils/log-stream', '../utils/memory-policy'].includes(specifier))
       return next(specifier + '.ts', ctx)
     let source
@@ -77,10 +88,13 @@ const hooks = registerHooks({
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) }
   }
 })
-const manager = await import('../src/main/core/manager.ts')
-hooks.deregister()
+after(() => hooks.deregister())
+let manager
+let instance = 0
 
 async function fixture(t) {
+  // A successful shutdown is terminal. Each test represents a new Electron process.
+  manager = await import('../src/main/core/manager.ts?' + ++instance)
   const dir = await mkdtemp(join(tmpdir(), 'party-manager-'))
   const s = (globalThis.managerFixture = {
     dir,
@@ -94,6 +108,7 @@ async function fixture(t) {
   })
   t.after(async () => {
     s.denyStop = false
+    s.denyRelease = false
     await manager.stopCore()
     await rm(dir, { recursive: true, force: true, maxRetries: 5 })
     delete globalThis.managerFixture
@@ -156,3 +171,83 @@ test('a queued restart cannot spawn a detached process during final shutdown', a
   assert(!manager.hasRunningCore())
   assert.deepEqual(state.dialogs, [])
 })
+
+function pauseAt(state, step) {
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  state[step] = () => {
+    entered.resolve()
+    return resume.promise
+  }
+  return { entered: entered.promise, resume: resume.resolve }
+}
+
+test('delayed initialization cannot reopen a closed manager', async (t) => {
+  const state = await fixture(t)
+  await manager.stopCore()
+  await manager.startOrResumeCore()
+  assert.equal(state.children.length, 0)
+})
+
+for (const step of ['generate', 'reserve']) {
+  test('shutdown cancels an in-flight restart during ' + step, async (t) => {
+    const state = await fixture(t)
+    await manager.startOrResumeCore()
+    const pause = pauseAt(state, step)
+    const restart = manager.restartCore()
+    await pause.entered
+    const stop = manager.stopCore()
+    pause.resume()
+    await Promise.all([stop, restart])
+    assert.equal(state.children.length, 1)
+    assert.equal(state.forgotten, step === 'reserve' ? 2 : 1)
+    assert(!manager.hasRunningCore())
+    assert.deepEqual(state.dialogs, [])
+  })
+}
+
+test('shutdown during detached startup skips both spawn and fallback', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.config.nativeLightMode = false
+  const pause = pauseAt(state, 'generate')
+  const light = manager.quitWithoutCore()
+  await pause.entered
+  const stop = manager.stopCore()
+  pause.resume()
+  await Promise.all([light, stop])
+  assert.equal(state.children.length, 1)
+  assert.equal(state.quits, 0)
+  assert(!manager.hasRunningCore())
+})
+
+for (const step of ['handoff', 'monitor']) {
+  test('full shutdown wins during native ' + step + ' and disarms the tray first', async (t) => {
+    const state = await fixture(t)
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    t.after(() => Object.defineProperty(process, 'platform', platform))
+    state.resume = { pid: 1234, controllerId: 'a'.repeat(32) }
+    await manager.startOrResumeCore()
+    const pause = pauseAt(state, step)
+    const light = manager.quitWithoutCore()
+    await pause.entered
+    state.denyRelease = step === 'handoff'
+    const stop = manager.stopCore()
+    pause.resume()
+    await light
+    if (state.denyRelease) {
+      await assert.rejects(stop, /release refused/)
+      assert.equal(state.forgotten + state.stopped, 0)
+      state.denyRelease = false
+      await manager.stopCore()
+    } else {
+      await stop
+      assert(state.monitorStopped)
+    }
+    assert.equal(state.quits, 0)
+    assert.equal(state.stopped, 1)
+    assert.equal(state.forgotten, 1)
+    assert(!state.armed)
+  })
+}

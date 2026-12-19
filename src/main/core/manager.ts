@@ -1,6 +1,7 @@
 import {
   hasNativeHelper,
   launchLightTray,
+  releaseLightTray,
   stopAttachedCore,
   takeOverCore,
   recordIndependentCore,
@@ -43,14 +44,14 @@ import {
 import { app, dialog, ipcMain, net } from 'electron'
 import { getAxios, setStreamCore, patchMihomoConfig } from './mihomoApi'
 import chokidar from 'chokidar'
-import { writeFile } from 'fs/promises'
+import { rm, writeFile } from 'fs/promises'
 import { promisify } from 'util'
 import { mainWindow } from '..'
 import path from 'path'
 import os from 'os'
 import { openSync, closeSync } from 'fs'
 import { uploadRuntimeConfig } from '../resolve/gistApi'
-import { startMonitor } from '../resolve/trafficMonitor'
+import { startMonitor, stopMonitor } from '../resolve/trafficMonitor'
 import i18next from '../../shared/i18n'
 
 const defaultEndpoint =
@@ -61,6 +62,7 @@ const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix
 let setPublicDNSTimer: NodeJS.Timeout | null = null
 let recoverDNSTimer: NodeJS.Timeout | null = null
 let child: ChildProcess | undefined
+let detachedRecord: string | undefined
 let owner: OwnedCore | undefined
 let watchdog: NodeJS.Timeout | undefined
 let handingOff = false
@@ -103,11 +105,12 @@ function recoverIfCurrent(isCurrent: () => boolean): void {
     if (!isCurrent() || closing || handingOff) return
     await stopCurrent()
     await startCore()
-  }).catch(report)
+  }).catch((error) => {
+    if (!closing) report(error)
+  })
 }
 
 export function startOrResumeCore(): Promise<boolean> {
-  closing = false
   return exclusive(async () => {
     if (closing) return false
     let logLevel: IMihomoConfig['log-level'] | undefined
@@ -122,6 +125,7 @@ export function startOrResumeCore(): Promise<boolean> {
       return false
     }
     owner = recovered
+    if (closing) return true
     setStreamCore(logLevel ?? 'info')
     watchdog = setInterval(() => {
       if (exited(recovered.pid)) recoverIfCurrent(() => owner === recovered)
@@ -130,7 +134,12 @@ export function startOrResumeCore(): Promise<boolean> {
   })
 }
 
+function checkNotClosing(): void {
+  if (closing) throw new Error('Core is shutting down')
+}
+
 async function startCore(detached = false): Promise<void> {
+  checkNotClosing()
   const {
     core = 'mihomo',
     autoSetDNS = true,
@@ -150,8 +159,11 @@ async function startCore(detached = false): Promise<void> {
   const { tun } = await getControledMihomoConfig()
   const corePath = mihomoCorePath(core)
   await generateProfile()
+  checkNotClosing()
   await checkProfile()
+  checkNotClosing()
   await stopCurrent()
+  checkNotClosing()
   const pidFile = path.join(dataDir(), 'core.pid')
   await stopRecordedProcess(pidFile, [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')])
   try {
@@ -195,6 +207,9 @@ async function startCore(detached = false): Promise<void> {
   const workDir = diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir()
   let proc: ChildProcess
   try {
+    // Shutdown can arrive during any of the asynchronous checks above.
+    // No await between this check and spawn. Undo a reservation on cancellation.
+    checkNotClosing()
     proc = spawn(corePath, ['-d', workDir, ctlParam, mihomoIpcPath], {
       detached: detached || independent,
       windowsHide: true,
@@ -226,11 +241,13 @@ async function startCore(detached = false): Promise<void> {
       await ready
     }
     if (!running(proc)) throw new Error('Mihomo exited during startup')
+    checkNotClosing()
     if (process.platform === 'win32') {
       os.setPriority(proc.pid!, os.constants.priority[mihomoCpuPriority])
     }
     if (detached) {
       await saveProcessRecord(pidFile, proc.pid!, corePath)
+      detachedRecord = pidFile
       if (!running(proc)) throw new Error('Detached Mihomo exited during startup')
       proc.unref()
       return
@@ -262,6 +279,8 @@ async function startCore(detached = false): Promise<void> {
 }
 
 async function stopCurrent(): Promise<void> {
+  // A committed Helper would relaunch Party on core exit. Disarm it first.
+  if (owner) await releaseLightTray(owner)
   // Keep the handle, watchdog and recovery record until the stop is confirmed.
   // A failed stop must be retryable and cannot authorize a second launch.
   if (child) {
@@ -279,6 +298,10 @@ async function stopCurrent(): Promise<void> {
   watchdog = undefined
   setStreamCore(null)
   if (tracked) await forgetCore().catch((error) => log(`Cannot remove stale session: ${error}`))
+  if (detachedRecord) {
+    await rm(detachedRecord, { force: true })
+    detachedRecord = undefined
+  }
   try {
     await recoverDNS()
   } catch (error) {
@@ -315,11 +338,9 @@ export async function quitWithoutCore(): Promise<void> {
   handingOff = true
   try {
     await exclusive(async () => {
-      if (closing) {
-        handingOff = false
-        return
-      }
+      checkNotClosing()
       const config = await getAppConfig()
+      checkNotClosing()
       if (needsBackgroundServices(config)) {
         throw new Error(i18next.t('settings.lightDependencies'))
       }
@@ -332,16 +353,22 @@ export async function quitWithoutCore(): Promise<void> {
         try {
           await startCore(true)
         } catch (error) {
-          if (wasRunning && !hasRunningCore()) await startCore()
+          if (!closing && wasRunning && !hasRunningCore()) await startCore()
           throw error
         }
       }
+      checkNotClosing()
       await startMonitor(true).catch((error) => log(`Traffic monitor unavailable: ${error}`))
+      if (closing) {
+        await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
+        handingOff = false
+        return
+      }
       app.exit()
     })
   } catch (error) {
     handingOff = false
-    dialog.showErrorBox('Mihomo Party', String(error))
+    if (!closing) dialog.showErrorBox('Mihomo Party', String(error))
   }
 }
 

@@ -258,12 +258,15 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
+  if (quitting) return
   try {
     const resumed = await startOrResumeCore()
+    if (quitting) return
     void initProfileUpdater(resumed).catch((error) => {
       dialog.showErrorBox(i18next.t('common.error.initFailed'), String(error))
     })
   } catch (e) {
+    if (quitting) return
     dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
     if (e instanceof NativeSessionError) {
       // Leave the existing tray, proxy settings and core intact for a retry.

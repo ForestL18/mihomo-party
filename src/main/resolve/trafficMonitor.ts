@@ -10,12 +10,22 @@ let pending = Promise.resolve()
 
 // A settings change can overlap the transition to light mode.
 export function startMonitor(detached = false): Promise<void> {
-  const result = pending.then(() => replaceMonitor(detached))
+  return queueMonitor(detached ? 'detached' : 'attached')
+}
+
+export function stopMonitor(): Promise<void> {
+  return queueMonitor('stop')
+}
+
+type MonitorMode = 'detached' | 'attached' | 'stop'
+
+function queueMonitor(mode: MonitorMode): Promise<void> {
+  const result = pending.then(() => replaceMonitor(mode))
   pending = result.catch(() => {})
   return result
 }
 
-async function replaceMonitor(detached: boolean): Promise<void> {
+async function replaceMonitor(mode: MonitorMode): Promise<void> {
   if (process.platform !== 'win32') return
   const file = path.join(dataDir(), 'monitor.pid')
   const exe = path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe')
@@ -25,6 +35,8 @@ async function replaceMonitor(detached: boolean): Promise<void> {
     await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
   }
 
+  if (mode === 'stop') return
+  const detached = mode === 'detached'
   const { showTraffic = false } = await getAppConfig()
   if (!showTraffic) return
   const monitor = spawn(exe, [], { cwd: path.dirname(exe), detached, stdio: 'ignore' })

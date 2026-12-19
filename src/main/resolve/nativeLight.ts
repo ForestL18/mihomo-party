@@ -24,6 +24,7 @@ export class NativeSessionError extends Error {}
 export type OwnedCore = CoreIdentity & { controllerId?: string }
 type Owner = { appId: string; core: CoreIdentity; controllerId?: string }
 type Saved = Owner | (Session & Owner)
+const trays = new WeakMap<OwnedCore, Session>()
 
 const helper = (): string => join(resourcesFilesDir(), 'mihomo-helper.exe')
 const appId = (): string =>
@@ -179,13 +180,7 @@ async function resume(prepare: (id?: string) => Promise<void>): Promise<OwnedCor
   if (session && !exited(session.helperPid)) await control(session, 'status')
   await prepare(controllerId)
   if (session) {
-    if (!exited(session.helperPid)) {
-      try {
-        await control(session, 'release')
-      } catch (error) {
-        if (!exited(session.helperPid)) throw error
-      }
-    }
+    await release(session)
     // Keep enough information to recover if Electron itself now crashes.
     await persist({ appId: appId(), core: current, controllerId })
   }
@@ -213,11 +208,30 @@ export async function stopAttachedCore(core: CoreIdentity): Promise<void> {
   }
 }
 
+async function release(session: Session): Promise<void> {
+  if (exited(session.helperPid)) return
+  try {
+    await control(session, 'release')
+  } catch (error) {
+    if (!exited(session.helperPid)) throw error
+  }
+}
+
+// Full shutdown can overtake the handoff after COMMIT. Keep the credentials
+// available for a retry until the Helper has stopped watching the core.
+export async function releaseLightTray(target: OwnedCore): Promise<void> {
+  const session = trays.get(target)
+  if (!session) return
+  await release(session)
+  trays.delete(target)
+}
+
 export async function launchLightTray(
   target: OwnedCore,
   language: string,
   hidden = true
 ): Promise<void> {
+  await releaseLightTray(target)
   const core = await inspectCore(helper(), target.pid)
   if (target.stamp !== core.stamp) throw new Error('Core identity changed before handoff')
   const tray = {
@@ -231,15 +245,14 @@ export async function launchLightTray(
       args: ['--light-page=' + id]
     }))
   }
-  let saved = false
   const controllerId = target.controllerId
   try {
     await handoff(helper(), core, appId(), tray, async (session, signal) => {
       await persist({ ...session, controllerId }, signal)
-      saved = true
+      trays.set(target, session)
     })
   } catch (error) {
-    if (saved) await persist({ appId: appId(), core, controllerId })
+    if (trays.delete(target)) await persist({ appId: appId(), core, controllerId })
     throw error
   }
 }
