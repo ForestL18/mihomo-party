@@ -89,7 +89,15 @@ function log(message: string): void {
 }
 
 chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {}).on('unlinkDir', () => {
-  void restartCore()
+  void exclusive(async () => {
+    if (closing || handingOff) return
+    // Kill the old core before generateProfile()/checkProfile() so it cannot
+    // self-restart a detached console window during the upgrade handoff.
+    await stopCurrent()
+    await startCore()
+  }).catch((error) => {
+    if (!closing && !handingOff) report(error)
+  })
 })
 
 export function hasRunningCore(): boolean {
@@ -170,7 +178,11 @@ async function startCore(detached = false): Promise<void> {
   const pidFile = path.join(dataDir(), 'core.pid')
   await stopRecordedProcess(pidFile, [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')])
   try {
-    await assertControllerFree(defaultEndpoint)
+    const endpoints =
+      mihomoIpcPath !== defaultEndpoint ? [defaultEndpoint, mihomoIpcPath] : [defaultEndpoint]
+    for (const endpoint of endpoints) {
+      await assertControllerFree(endpoint)
+    }
   } catch (error) {
     if (error instanceof ControllerBusyError)
       throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
