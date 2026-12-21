@@ -21,32 +21,48 @@ import { is } from '@electron-toolkit/utils'
 export let pacPort = 0
 export let subStorePort: number
 export let subStoreFrontendPort: number
-let subStoreFrontendServer: http.Server
+let subStoreFrontendServer: http.Server | undefined
 let subStoreBackendWorker: Worker | undefined
-let startingBackend: Promise<void> | undefined
-let startingFrontend: Promise<void> | undefined
+let backendPending = Promise.resolve()
+let frontendPending = Promise.resolve()
 
-// Concurrent page loads and scheduled profile refreshes share the startup.
-export async function ensureBackendPort(): Promise<number> {
-  const { useSubStore = true, useCustomSubStore } = await getAppConfig()
-  if (!useSubStore || useCustomSubStore) return 0
-  if (!subStoreBackendWorker && !startingBackend) {
-    startingBackend = startSubStoreBackendServer().finally(() => {
-      startingBackend = undefined
-    })
-  }
-  await startingBackend
-  return subStorePort
+function queueBackend<T>(action: () => Promise<T>): Promise<T> {
+  const result = backendPending.then(action)
+  backendPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
 }
 
-export async function ensureFrontendPort(): Promise<number> {
-  if (!subStoreFrontendServer?.listening && !startingFrontend) {
-    startingFrontend = startSubStoreFrontendServer().finally(() => {
-      startingFrontend = undefined
-    })
-  }
-  await startingFrontend
-  return subStoreFrontendPort
+function queueFrontend<T>(action: () => Promise<T>): Promise<T> {
+  const result = frontendPending.then(action)
+  frontendPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
+}
+
+// Concurrent page loads, settings changes and scheduled profile refreshes share one queue.
+export function ensureBackendPort(): Promise<number> {
+  return queueBackend(async () => {
+    const { useSubStore = true, useCustomSubStore } = await getAppConfig()
+    if (!useSubStore || useCustomSubStore) return 0
+    if (!subStoreBackendWorker) {
+      await startSubStoreBackendInternal()
+    }
+    return subStorePort
+  })
+}
+
+export function ensureFrontendPort(): Promise<number> {
+  return queueFrontend(async () => {
+    if (!subStoreFrontendServer?.listening) {
+      await startSubStoreFrontendInternal()
+    }
+    return subStoreFrontendPort
+  })
 }
 
 async function waitForBackend(worker: Worker, port: number): Promise<void> {
@@ -63,7 +79,7 @@ async function waitForBackend(worker: Worker, port: number): Promise<void> {
     if (listening) return
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  if (worker === subStoreBackendWorker) await stopSubStoreBackendServer()
+  if (worker === subStoreBackendWorker) await stopSubStoreBackendInternal()
   throw new Error('Sub-Store backend did not start')
 }
 
@@ -136,23 +152,44 @@ async function configurePacServer(enabled: boolean): Promise<void> {
   pacServer = server
 }
 
-export async function startSubStoreFrontendServer(): Promise<void> {
+export function startSubStoreFrontendServer(): Promise<void> {
+  return queueFrontend(startSubStoreFrontendInternal)
+}
+
+async function startSubStoreFrontendInternal(): Promise<void> {
   const { useSubStore = true, subStoreHost = '127.0.0.1' } = await getAppConfig()
   if (!useSubStore) return
-  await stopSubStoreFrontendServer()
+  await stopSubStoreFrontendInternal()
   subStoreFrontendPort = await findAvailablePort(14122)
   const app = express()
   app.use(express.static(path.join(resourcesFilesDir(), 'sub-store-frontend')))
-  subStoreFrontendServer = app.listen(subStoreFrontendPort, subStoreHost)
+  const server = app.listen(subStoreFrontendPort, subStoreHost)
+  try {
+    await once(server, 'listening')
+  } catch (error) {
+    server.close()
+    throw error
+  }
+  subStoreFrontendServer = server
 }
 
-export async function stopSubStoreFrontendServer(): Promise<void> {
-  if (subStoreFrontendServer?.listening) {
-    await new Promise<void>((resolve) => subStoreFrontendServer.close(() => resolve()))
+export function stopSubStoreFrontendServer(): Promise<void> {
+  return queueFrontend(stopSubStoreFrontendInternal)
+}
+
+async function stopSubStoreFrontendInternal(): Promise<void> {
+  const server = subStoreFrontendServer
+  subStoreFrontendServer = undefined
+  if (server?.listening) {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 }
 
-export async function startSubStoreBackendServer(): Promise<void> {
+export function startSubStoreBackendServer(): Promise<void> {
+  return queueBackend(startSubStoreBackendInternal)
+}
+
+async function startSubStoreBackendInternal(): Promise<void> {
   const {
     useSubStore = true,
     useCustomSubStore = false,
@@ -165,7 +202,7 @@ export async function startSubStoreBackendServer(): Promise<void> {
   const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
   if (!useSubStore) return
   if (!useCustomSubStore) {
-    await stopSubStoreBackendServer()
+    await stopSubStoreBackendInternal()
     subStorePort = await findAvailablePort(38324)
     const icon = nativeImage.createFromPath(subStoreIcon)
     const env = {
@@ -209,7 +246,11 @@ export async function startSubStoreBackendServer(): Promise<void> {
   }
 }
 
-export async function stopSubStoreBackendServer(): Promise<void> {
+export function stopSubStoreBackendServer(): Promise<void> {
+  return queueBackend(stopSubStoreBackendInternal)
+}
+
+async function stopSubStoreBackendInternal(): Promise<void> {
   if (subStoreBackendWorker) {
     const worker = subStoreBackendWorker
     subStoreBackendWorker = undefined

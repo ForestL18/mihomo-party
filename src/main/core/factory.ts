@@ -14,8 +14,9 @@ import {
   mihomoWorkDir,
   overridePath
 } from '../utils/dirs'
+import { randomUUID } from 'node:crypto'
 import yaml from 'yaml'
-import { copyFile, mkdir, readFile, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { deepMerge } from '../utils/merge'
 import vm from 'vm'
 import { existsSync, writeFileSync } from 'fs'
@@ -32,7 +33,15 @@ const sources = new Map<ProviderKind, Map<string, ProviderSource>>()
 let runtimePath: string
 export let runtimeRevision = 0
 
-export async function generateProfile(): Promise<void> {
+let pendingGenerate = Promise.resolve()
+
+export function generateProfile(): Promise<void> {
+  const result = pendingGenerate.then(generateProfileInternal)
+  pendingGenerate = result.catch(() => {})
+  return result
+}
+
+async function generateProfileInternal(): Promise<void> {
   const { current } = await getProfileConfig()
   const { diffWorkDir = false } = await getAppConfig()
   const currentProfile = await overrideProfile(current, await getProfile(current))
@@ -42,7 +51,14 @@ export async function generateProfile(): Promise<void> {
     await prepareProfileWorkDir(current)
   }
   const target = diffWorkDir ? mihomoWorkConfigPath(current) : mihomoWorkConfigPath('work')
-  await writeFile(target, yaml.stringify(profile))
+  const temp = target + '.' + randomUUID()
+  try {
+    await writeFile(temp, yaml.stringify(profile))
+    await rename(temp, target)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
   rememberProfile(profile, target)
 }
 

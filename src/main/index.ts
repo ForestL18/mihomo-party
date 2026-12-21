@@ -21,7 +21,7 @@ import { initProfileUpdater } from './core/profileUpdater'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { appConfigPath, exePath, taskDir } from './utils/dirs'
 import path from 'path'
-import { startMonitor } from './resolve/trafficMonitor'
+import { startMonitor, stopMonitor } from './resolve/trafficMonitor'
 import { showFloatingWindow } from './resolve/floatingWindow'
 import iconv from 'iconv-lite'
 import { initI18n } from '../shared/i18n'
@@ -175,10 +175,18 @@ app.on('second-instance', async (_event, commandline) => {
   if (page) {
     lightPage = page
     lastHash = '#/' + page
-    const contents = mainWindow?.webContents
+    const win = mainWindow
     showMainWindow()
-    if (contents) {
-      await contents.executeJavaScript(`location.hash = ${JSON.stringify(lastHash)}`)
+    if (win && !win.isDestroyed()) {
+      const navigate = (): void => {
+        if (win === mainWindow && !win.isDestroyed()) {
+          void win.webContents
+            .executeJavaScript(`location.hash = ${JSON.stringify(lastHash)}`)
+            .catch(() => {})
+        }
+      }
+      if (win.webContents.isLoading()) win.webContents.once('did-finish-load', navigate)
+      else navigate()
     }
     return
   }
@@ -211,6 +219,7 @@ async function shutdown(): Promise<boolean> {
     dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
     return false
   }
+  await stopMonitor().catch(() => {})
   if (!sysProxyDisabled) {
     await triggerSysProxy(false).catch(() => disableSysProxySync())
     sysProxyDisabled = true
@@ -283,12 +292,14 @@ app.whenReady().then(async () => {
       return
     }
   }
+  if (await quitting) return
   void startSSIDCheck()
   try {
     await startMonitor()
   } catch {
     // ignore
   }
+  if (await quitting) return
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -297,8 +308,10 @@ app.whenReady().then(async () => {
     optimizer.watchWindowShortcuts(window)
   })
   const { showFloatingWindow: showFloating = false, disableTray = false } = await getAppConfig()
+  if (await quitting) return
   registerIpcMainHandlers()
   await createWindow()
+  if (await quitting) return
   if (showFloating) {
     showFloatingWindow()
   }
@@ -344,6 +357,8 @@ async function handleDeepLink(url: string): Promise<void> {
 app.on('window-all-closed', () => {})
 
 let released = false
+let creatingWindow: Promise<void> | undefined
+let pendingShow = false
 let lightPage = lightPageFromArgs(process.argv)
 let lastHash = lightPage ? '#/' + lightPage : ''
 let wasPinned = false
@@ -400,7 +415,15 @@ function scheduleIdle(win: BrowserWindow, config: IAppConfig): void {
   quitTimeout = timer
 }
 
-export async function createWindow(restoring = false): Promise<void> {
+export function createWindow(restoring = false): Promise<void> {
+  if (creatingWindow) return creatingWindow
+  creatingWindow = createWindowInternal(restoring).finally(() => {
+    creatingWindow = undefined
+  })
+  return creatingWindow
+}
+
+async function createWindowInternal(restoring = false): Promise<void> {
   const { useWindowFrame = false } = await getAppConfig()
   const mainWindowState = windowStateKeeper({
     defaultWidth: 800,
@@ -445,7 +468,9 @@ export async function createWindow(restoring = false): Promise<void> {
   win.once('ready-to-show', async () => {
     const config = await getAppConfig()
     if (win !== mainWindow) return
-    if (restoring || lightPage || !config.silentStart) showMainWindow()
+    const shouldShow = restoring || pendingShow || !!lightPage || !config.silentStart
+    pendingShow = false
+    if (shouldShow) showMainWindow()
     else scheduleIdle(win, config)
   })
   mainWindow.webContents.on('did-fail-load', () => {
@@ -512,15 +537,22 @@ export function triggerMainWindow(): void {
 }
 
 export function showMainWindow(): void {
+  if (creatingWindow) {
+    pendingShow = true
+    return
+  }
   if (released && !mainWindow) {
     released = false
+    pendingShow = true
     void createWindow(true).catch((error) => {
       released = true
+      pendingShow = false
       console.error('Cannot restore main window', error)
     })
     return
   }
   if (mainWindow) {
+    pendingShow = false
     cancelIdle()
     mainWindow.show()
     mainWindow.focusOnWebView()
