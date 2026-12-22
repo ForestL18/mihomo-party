@@ -24,7 +24,7 @@ import {
 } from './readiness'
 import { memoryEnvironment, needsBackgroundServices } from '../utils/memory-policy'
 import { ChildProcess, exec, execFile, spawn } from 'child_process'
-import { dataDir, logPath, mihomoCoreDir, mihomoCorePath, mihomoTestDir } from '../utils/dirs'
+import { dataDir, logPath, mihomoCorePath, mihomoTestDir } from '../utils/dirs'
 import {
   discardStagedProfile,
   generateProfile,
@@ -32,6 +32,15 @@ import {
   stageProfile,
   withRuntimePublish
 } from './factory'
+import {
+  cleanupCoreBackup,
+  cleanupStagedCore,
+  installCoreBinary,
+  prepareCoreUpgrade,
+  rollbackCoreBinary,
+  type CoreChannel,
+  type StagedCoreBinary
+} from './coreUpdater'
 import {
   flushAppConfig,
   flushControledMihomoConfig,
@@ -42,9 +51,8 @@ import {
   patchControledMihomoConfig
 } from '../config'
 import { app, dialog, ipcMain, net } from 'electron'
-import { getAxios, mihomoUpgrade, patchMihomoConfig, setStreamCore } from './mihomoApi'
+import { getAxios, mihomoVersion, patchMihomoConfig, setStreamCore } from './mihomoApi'
 import { flushSysProxy } from '../sys/sysproxy'
-import chokidar from 'chokidar'
 import { rm, writeFile } from 'fs/promises'
 import { promisify } from 'util'
 import { mainWindow } from '..'
@@ -72,9 +80,8 @@ let handoffQueued = false
 let closing = false
 let pendingStops = 0
 let ownershipChecked = false
-let upgrading = false
-let upgradeDirRemoved = false
-let coreGeneration = 0
+let activeUpgrade: Promise<void> | undefined
+let upgradeAbort: AbortController | undefined
 let pending = Promise.resolve()
 const stoppingChildren = new WeakSet<ChildProcess>()
 
@@ -95,23 +102,6 @@ function report(error: unknown): void {
 function log(message: string): void {
   void writeFile(logPath(), `[Manager]: ${message}\n`, { flag: 'a' }).catch(() => {})
 }
-
-chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {}).on('unlinkDir', () => {
-  if (upgrading) {
-    upgradeDirRemoved = true
-    return
-  }
-  const generation = coreGeneration
-  void exclusive(async () => {
-    if (closing || handingOff || !ownershipChecked || coreGeneration !== generation) return
-    // Kill the old core before staging/checkProfile() so it cannot
-    // self-restart a detached console window during the upgrade handoff.
-    await stopCurrent()
-    await startCore()
-  }).catch((error) => {
-    if (!closing && !handingOff) report(error)
-  })
-})
 
 export function hasRunningCore(): boolean {
   return child ? running(child) : !!owner && !exited(owner.pid)
@@ -148,7 +138,6 @@ export function startOrResumeCore(): Promise<boolean> {
       return false
     }
     owner = recovered
-    coreGeneration++
     setStreamCore(logLevel ?? 'info')
     let checking = false
     watchdog = setInterval(() => {
@@ -297,11 +286,9 @@ async function startCore(detached = false): Promise<void> {
         }
       })
       if (detached) {
-        coreGeneration++
         return
       }
       if (!running(proc)) throw new Error('Mihomo exited during startup')
-      coreGeneration++
       proc.once('exit', (code, signal) => {
         log(`Core closed, code: ${code}, signal: ${signal}`)
         if (stoppingChildren.has(proc)) return
@@ -365,7 +352,6 @@ async function stopCurrent(): Promise<void> {
   owner = undefined
   clearInterval(watchdog)
   watchdog = undefined
-  coreGeneration++
   setStreamCore(null)
   if (tracked) await forgetCore().catch((error) => log(`Cannot remove stale session: ${error}`))
   if (detachedRecord) {
@@ -384,6 +370,7 @@ export async function stopCore(): Promise<void> {
   // clearing the system proxy. Never allow a late callback to start a new core.
   pendingStops++
   closing = true
+  upgradeAbort?.abort(new Error('Core is shutting down'))
   try {
     await exclusive(stopCurrent)
   } catch (error) {
@@ -425,25 +412,72 @@ export async function restartCore(options: RestartCoreOptions = {}): Promise<voi
 }
 
 export function upgradeCore(): Promise<void> {
-  return exclusive(async () => {
-    if (closing || handingOff) throw new Error('Core is shutting down')
-    if (!hasRunningCore()) throw new Error('Core is not running')
-    upgrading = true
-    upgradeDirRemoved = false
-    try {
-      try {
-        await mihomoUpgrade()
-      } catch (error) {
-        if (!upgradeDirRemoved) throw error
-      }
-      if (closing || handingOff) return
-      await stopCurrent()
-      await startCore()
-    } finally {
-      upgrading = false
-      upgradeDirRemoved = false
-    }
+  if (activeUpgrade) return activeUpgrade
+  const run = upgradeCoreInternal().finally(() => {
+    if (activeUpgrade === run) activeUpgrade = undefined
   })
+  activeUpgrade = run
+  return run
+}
+
+async function upgradeCoreInternal(): Promise<void> {
+  if (closing || handingOff) throw new Error('Core is shutting down')
+  if (!ownershipChecked) throw new Error('Core ownership has not been checked')
+  const { core = 'mihomo' } = await getAppConfig()
+  const targetCore: CoreChannel = core === 'mihomo-alpha' ? 'mihomo-alpha' : 'mihomo'
+  const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
+  const corePath = mihomoCorePath(targetCore)
+  let currentVersion: string | undefined
+  if (hasRunningCore()) {
+    currentVersion = await mihomoVersion()
+      .then((info) => info?.version)
+      .catch(() => undefined)
+  }
+  const controller = new AbortController()
+  upgradeAbort = controller
+  let staged: StagedCoreBinary | undefined
+  try {
+    if (closing || handingOff) throw new Error('Core is shutting down')
+    staged = await prepareCoreUpgrade({
+      core: targetCore,
+      corePath,
+      currentVersion,
+      mixedPort,
+      useProxy: hasRunningCore(),
+      signal: controller.signal
+    })
+    const readyStaged = staged
+    await exclusive(async () => {
+      if (closing || handingOff) throw new Error('Core is shutting down')
+      const { core: latestCore = 'mihomo' } = await getAppConfig()
+      const activeCore: CoreChannel = latestCore === 'mihomo-alpha' ? 'mihomo-alpha' : 'mihomo'
+      if (activeCore !== targetCore) {
+        throw new Error('Core selection changed during upgrade')
+      }
+      const wasRunning = hasRunningCore()
+      await stopCurrent()
+      checkNotClosing()
+      const backup = await installCoreBinary(readyStaged.binaryPath, corePath)
+      try {
+        checkNotClosing()
+        await startCore()
+      } catch (error) {
+        await rollbackCoreBinary(backup).catch((rollbackError) =>
+          log(`Cannot restore previous core binary: ${rollbackError}`)
+        )
+        if (wasRunning && !hasRunningCore() && !closing) {
+          await startCore().catch((restoreError) =>
+            log(`Cannot restart previous core after upgrade rollback: ${restoreError}`)
+          )
+        }
+        throw error
+      }
+      await cleanupCoreBackup(backup)
+    })
+  } finally {
+    if (upgradeAbort === controller) upgradeAbort = undefined
+    if (staged) await cleanupStagedCore(staged)
+  }
 }
 
 export function patchCoreRuntime(patch: Partial<IMihomoConfig>): Promise<void> {
@@ -479,6 +513,7 @@ export async function quitWithoutCore(): Promise<void> {
         if (!owner) throw new Error(i18next.t('common.notification.restartRequired'))
       }
       handingOff = true
+      upgradeAbort?.abort(new Error('Core is shutting down'))
       if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
         await launchLightTray(owner!, config.language ?? 'en-US', config.hideNativeTrayIcon)
       } else {

@@ -234,11 +234,6 @@ export const mihomoGroupDelay = async (group: string, url?: string): Promise<IMi
   })
 }
 
-export const mihomoUpgrade = async (): Promise<void> => {
-  const instance = await getAxios()
-  return await instance.post('/upgrade')
-}
-
 type Stream = 'traffic' | 'memory' | 'logs' | 'connections'
 let coreLevel: LogLevel | null = null
 const sockets = new Map<Stream, WebSocket>()

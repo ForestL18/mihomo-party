@@ -84,23 +84,38 @@ const services = `
   export const ipcMain={emit(){}}
   export const net={isOnline:()=>state().online ?? true}
   export const getAxios=async()=>({get:async()=>({version:'1'})})
+  export const mihomoVersion=async()=>({version: state().coreVersion ?? 'v1.19.34'})
   export const setStreamCore=()=>{}
-  export const mihomoUpgrade=async()=>state().upgrade ? state().upgrade() : undefined
   export const patchMihomoConfig=async(patch)=>{
     if(state().patchRuntime) return await state().patchRuntime(patch)
     state().runtimePatches.push(patch)
   }
+  export const prepareCoreUpgrade=async(opts)=>{
+    state().upgradePrepares.push(opts)
+    if(state().prepareUpgrade) return await state().prepareUpgrade(opts)
+    return { core: opts.core, version: 'v1.19.35', tempDir: dataDir() + '/up', binaryPath: dataDir() + '/up/mihomo' }
+  }
+  export const installCoreBinary=async(stagedPath, corePath)=>{
+    state().events.push('install')
+    if(state().installBinary) return await state().installBinary(stagedPath, corePath)
+    return { corePath, backupPath: corePath + '.bak', usedElevation: false }
+  }
+  export const rollbackCoreBinary=async(backup)=>{
+    state().events.push('rollback')
+    state().rollbacks.push(backup)
+  }
+  export const cleanupCoreBackup=async(backup)=>{
+    state().events.push('cleanup-backup')
+    state().cleanedBackups.push(backup)
+  }
+  export const cleanupStagedCore=async(staged)=>{
+    state().events.push('cleanup-staged')
+    state().cleanedStaged.push(staged)
+  }
   export const uploadRuntimeConfig=async()=>{},startMonitor=async()=>state().monitor?.()
   export const stopMonitor=async()=>state().monitorStopped=true
   export const mainWindow=null
-  export default {
-    t:key=>key,
-    watch:()=>({
-      on:(event, handler)=>{
-        if(event==='unlinkDir') globalThis.managerWatchers?.push(handler)
-      }
-    })
-  }
+  export default {t:key=>key}
 `
 const childProcess = `
   import {EventEmitter} from 'node:events'
@@ -117,9 +132,11 @@ const childProcess = `
   }
   export const spawn=(_exe,args,opts)=>{
     const s = globalThis.managerFixture
+    s.events.push('spawn')
     const proc=Object.assign(new ChildProcess(),{
       pid:process.pid, exitCode:null, signalCode:null, args,opts, unref(){},
       kill(sig){
+        s.events.push('kill')
         if(s.onKill) return s.onKill(this, sig)
         setImmediate(()=>{this.exitCode=0;this.emit('exit',0,null)})
       }
@@ -141,8 +158,7 @@ const hooks = registerHooks({
     if (specifier === 'child_process') source = childProcess
     else if (specifier === 'os') source = 'export default {setPriority(){},constants:{priority:{}}}'
     else if (specifier === './readiness') source = readiness
-    else if (specifier.startsWith('.') || ['electron', 'chokidar'].includes(specifier))
-      source = services
+    else if (specifier.startsWith('.') || specifier === 'electron') source = services
     else return next(specifier, ctx)
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) }
   }
@@ -152,7 +168,6 @@ let manager
 let instance = 0
 
 async function fixture(t) {
-  globalThis.managerWatchers = []
   // A successful shutdown is terminal. Each test represents a new Electron process.
   manager = await import('../src/main/core/manager.ts?' + ++instance)
   const dir = await mkdtemp(join(tmpdir(), 'party-manager-'))
@@ -162,7 +177,11 @@ async function fixture(t) {
     controled: {},
     controledPatches: [],
     runtimePatches: [],
-    watchers: globalThis.managerWatchers,
+    upgradePrepares: [],
+    rollbacks: [],
+    cleanedBackups: [],
+    cleanedStaged: [],
+    events: [],
     tray: 0,
     quits: 0,
     dialogs: [],
@@ -181,7 +200,6 @@ async function fixture(t) {
     await manager.stopCore().catch(() => {})
     await rm(dir, { recursive: true, force: true, maxRetries: 5 })
     delete globalThis.managerFixture
-    delete globalThis.managerWatchers
   })
   return s
 }
@@ -330,68 +348,120 @@ for (const step of ['handoff', 'monitor']) {
   })
 }
 
-test('upgradeCore serializes against restartCore and ignores duplicate meta-update events', async (t) => {
+test('upgradeCore downloads while running, deduplicates concurrent calls, then stops, replaces, and starts cleanly', async (t) => {
   const state = await fixture(t)
-  // An early unlinkDir before ownershipChecked must not error or launch a core.
-  state.watchers[0]()
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(state.children.length, 0)
-  assert.deepEqual(state.dialogs, [])
-
+  await assert.rejects(manager.upgradeCore(), /ownership/)
   await manager.startOrResumeCore()
-  assert.equal(state.children.length, 1)
+  state.events.length = 0
 
   const entered = Promise.withResolvers()
-  const finishUpgrade = Promise.withResolvers()
-  state.upgrade = async () => {
-    entered.resolve()
-    await finishUpgrade.promise
-    // Mihomo removes meta-update right before responding.
-    state.watchers[0]()
+  const releaseDownload = Promise.withResolvers()
+  state.prepareUpgrade = async (opts) => {
+    entered.resolve(opts)
+    await releaseDownload.promise
+    return {
+      core: opts.core,
+      version: 'v1.19.35',
+      tempDir: state.dir + '/up',
+      binaryPath: state.dir + '/up/mihomo'
+    }
   }
-  const upgrade = manager.upgradeCore()
-  await entered.promise
-  const queuedRestart = manager.restartCore()
-  // Neither stop nor a new spawn can happen while POST /upgrade is still running.
+
+  const u1 = manager.upgradeCore()
+  const u2 = manager.upgradeCore()
+  const opts = await entered.promise
+  assert.equal(opts.useProxy, true)
+  assert.equal(opts.currentVersion, 'v1.19.34')
+  // Core stays alive during download and duplicate upgrade calls share one download.
   assert.equal(state.children.length, 1)
   assert.equal(state.children[0].exitCode, null)
-  finishUpgrade.resolve()
-  await Promise.all([upgrade, queuedRestart])
-  // Exactly one restart for upgrade + one for queuedRestart (not a third from unlinkDir).
-  assert.equal(state.children.length, 3)
-  assert.deepEqual(state.dialogs, [])
-})
+  assert.equal(state.upgradePrepares.length, 1)
 
-test('upgradeCore leaves core running on latest-version error but restarts if meta-update was removed', async (t) => {
-  const state = await fixture(t)
-  await manager.startOrResumeCore()
-  assert.equal(state.children.length, 1)
-  state.upgrade = async () => {
-    throw new Error('already using latest version')
-  }
-  await assert.rejects(manager.upgradeCore(), /already using latest version/)
-  assert.equal(state.children.length, 1)
-  assert.equal(state.children[0].exitCode, null)
-
-  state.upgrade = async () => {
-    state.watchers[0]()
-    throw new Error('socket hang up')
-  }
-  await manager.upgradeCore()
+  releaseDownload.resolve()
+  await Promise.all([u1, u2])
+  assert.deepEqual(state.events, ['kill', 'install', 'spawn', 'cleanup-backup', 'cleanup-staged'])
   assert.equal(state.children.length, 2)
   assert.equal(state.children[0].exitCode, 0)
   assert.equal(state.children[1].exitCode, null)
 })
 
-test('late meta-update unlinkDir does not restart a core already recovered after exit', async (t) => {
+test('upgradeCore leaves running core untouched when already latest version', async (t) => {
   const state = await fixture(t)
   await manager.startOrResumeCore()
-  const first = state.children[0]
-  // Core exits and triggers recovery; unlinkDir arrives for the old generation right after.
-  first.exitCode = 0
-  first.emit('exit', 0, null)
-  state.watchers[0]()
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  state.events.length = 0
+  state.prepareUpgrade = async () => {
+    throw new Error('already using latest version')
+  }
+  await assert.rejects(manager.upgradeCore(), /already using latest version/)
+  assert.deepEqual(state.events, [])
+  assert.equal(state.children.length, 1)
+  assert.equal(state.children[0].exitCode, null)
+})
+
+test('stopCore aborts an in-flight upgrade download without installing or restarting', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  const entered = Promise.withResolvers()
+  state.prepareUpgrade = async ({ signal }) => {
+    entered.resolve()
+    await new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  }
+  const upgrading = manager.upgradeCore()
+  await entered.promise
+  const stopping = manager.stopCore()
+  await assert.rejects(upgrading, /Core is shutting down/)
+  await stopping
+  assert.deepEqual(state.events, ['kill'])
+  assert.equal(state.children.length, 1)
+  assert(!manager.hasRunningCore())
+})
+
+test('switching core channel during download aborts swap without overwriting the other binary', async (t) => {
+  const state = await fixture(t)
+  state.config.core = 'mihomo'
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  const entered = Promise.withResolvers()
+  const releaseDownload = Promise.withResolvers()
+  state.prepareUpgrade = async (opts) => {
+    entered.resolve()
+    await releaseDownload.promise
+    return {
+      core: opts.core,
+      version: 'v1.19.35',
+      tempDir: state.dir + '/up',
+      binaryPath: state.dir + '/up/mihomo'
+    }
+  }
+  const upgrading = manager.upgradeCore()
+  await entered.promise
+  state.config.core = 'mihomo-alpha'
+  releaseDownload.resolve()
+  await assert.rejects(upgrading, /Core selection changed during upgrade/)
+  assert.deepEqual(state.events, ['cleanup-staged'])
+  assert.equal(state.children.length, 1)
+  assert.equal(state.children[0].exitCode, null)
+})
+
+test('upgradeCore rolls back binary and restores previous core if new core fails to start', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  let failOnce = true
+  state.checkProfile = (_args, cb) => {
+    if (failOnce) {
+      failOnce = false
+      return cb(new Error('new core broken'))
+    }
+    cb(null, '')
+  }
+  await assert.rejects(manager.upgradeCore(), /new core broken/)
+  assert.deepEqual(state.events, ['kill', 'install', 'rollback', 'spawn', 'cleanup-staged'])
+  assert.equal(state.rollbacks.length, 1)
+  assert.equal(state.cleanedBackups.length, 0)
   assert.equal(state.children.length, 2)
   assert.equal(state.children[1].exitCode, null)
 })
