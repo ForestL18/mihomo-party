@@ -13,7 +13,13 @@ import BasePage from '@renderer/components/base/base-page'
 import ProfileItem from '@renderer/components/profiles/profile-item'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { getFilePath, readTextFile, subStoreCollections, subStoreSubs } from '@renderer/utils/ipc'
+import {
+  getFilePath,
+  readTextFile,
+  reorderProfiles as reorderProfilesIpc,
+  subStoreCollections,
+  subStoreSubs
+} from '@renderer/utils/ipc'
 import type { KeyboardEvent } from 'react'
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MdContentPaste } from 'react-icons/md'
@@ -37,7 +43,6 @@ const Profiles: React.FC = () => {
   const { t } = useTranslation()
   const {
     profileConfig,
-    reorderProfiles,
     addProfileItem,
     updateProfileItem,
     removeProfileItem,
@@ -137,16 +142,38 @@ const Profiles: React.FC = () => {
     }
   }, [importing, url, useProxy, addProfileItem])
   const pageRef = useRef<HTMLDivElement>(null)
+  const reorderQueueRef = useRef(Promise.resolve())
+  const pendingReordersRef = useRef(0)
+  const latestServerItemsRef = useRef(items)
+  latestServerItemsRef.current = items
 
-  const onDragEnd = async (event: DragEndEvent): Promise<void> => {
+  const onDragEnd = (event: DragEndEvent): void => {
     const { active, over } = event
     if (!over || active.id === over.id) return
     const from = sortedItems.findIndex((item) => item.id === active.id)
     const to = sortedItems.findIndex((item) => item.id === over.id)
     if (from < 0 || to < 0) return
     const newOrder = arrayMove(sortedItems, from, to)
+    const ids = newOrder.map((item) => item.id)
+    pendingReordersRef.current++
     setSortedItems(newOrder)
-    await reorderProfiles(newOrder.map((item) => item.id))
+    const task = reorderQueueRef.current.then(async () => {
+      let failed = false
+      try {
+        await reorderProfilesIpc(ids)
+      } catch (e) {
+        failed = true
+        alert(e)
+      } finally {
+        pendingReordersRef.current--
+        await mutateProfileConfig()
+        window.electron.ipcRenderer.send('updateTrayMenu')
+        if (failed && pendingReordersRef.current === 0) {
+          setSortedItems(latestServerItemsRef.current)
+        }
+      }
+    })
+    reorderQueueRef.current = task.catch(() => {})
   }
 
   const handleInputKeyUp = useCallback(
@@ -174,21 +201,21 @@ const Profiles: React.FC = () => {
     const onDrop = async (event: DragEvent): Promise<void> => {
       event.preventDefault()
       event.stopPropagation()
-      if (event.dataTransfer?.files) {
-        const file = event.dataTransfer.files[0]
+      try {
+        const file = event.dataTransfer?.files?.[0]
+        if (!file) return
         if (file.name.endsWith('.yml') || file.name.endsWith('.yaml')) {
-          try {
-            const path = window.api.webUtils.getPathForFile(file)
-            const content = await readTextFile(path)
-            await addProfileItem({ name: file.name, type: 'local', file: content })
-          } catch (e) {
-            alert(e)
-          }
+          const path = window.api.webUtils.getPathForFile(file)
+          const content = await readTextFile(path)
+          await addProfileItem({ name: file.name, type: 'local', file: content })
         } else {
           alert(t('profiles.error.unsupportedFileType'))
         }
+      } catch (e) {
+        alert(e)
+      } finally {
+        setFileOver(false)
       }
-      setFileOver(false)
     }
 
     pageEl.addEventListener('dragover', onDragOver)
@@ -202,7 +229,9 @@ const Profiles: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    setSortedItems(items)
+    if (pendingReordersRef.current === 0) {
+      setSortedItems(items)
+    }
   }, [items])
 
   return (

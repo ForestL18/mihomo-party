@@ -20,12 +20,12 @@ const OutboundModeSwitcher: React.FC = () => {
       if (autoCloseConnection) {
         await mihomoCloseAllConnections()
       }
+    } catch (e) {
+      alert(e)
+    } finally {
       mutateControledMihomoConfig()
       mutateGroups()
       window.electron.ipcRenderer.send('updateTrayMenu')
-    } catch (e) {
-      mutateControledMihomoConfig()
-      alert(e)
     }
   }
   if (!mode) return null

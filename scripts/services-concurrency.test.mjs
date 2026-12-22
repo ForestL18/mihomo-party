@@ -97,7 +97,8 @@ const backupDepsStub = `
   }
   export const endRestoreSuspend = () => { s().events.push('end-suspend') }
   export const isCoreClosing = () => Boolean(s().coreClosing)
-  export const startOrResumeCore = async () => { s().events.push('resume-core') }
+  export const isCoreBusyOrStopping = () => Boolean(s().coreClosing || s().coreBusy)
+  export const startOrResumeCore = async () => { s().events.push('resume-core'); await s().onResumeCore?.() }
   export const restartCore = async (opts) => { await opts?.beforeRestart?.() }
   export const quitWithoutCore = async () => {}
   export const stopSSIDCheck = () => { s().events.push('stop-ssid') }
@@ -364,6 +365,33 @@ test('webdavRestore quiesces services, locks & invalidates caches, rejects zip t
   assert.ok(state.events.includes('start-ssid'))
   assert.ok(state.events.includes('start-substore-fe'))
   assert.ok(state.events.includes('start-substore-be'))
+
+  // 4. If isCoreClosing() flips true during startOrResumeCore(), background services are NOT re-armed.
+  state.events.length = 0
+  state.failSuspend = true
+  state.coreClosing = false
+  state.onResumeCore = () => {
+    state.coreClosing = true
+  }
+  await assert.rejects(backup.webdavRestore('good.zip'), /suspend failed/)
+  state.failSuspend = false
+  state.coreClosing = false
+  state.onResumeCore = undefined
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(state.events.includes('init-updaters'), false)
+  assert.equal(state.events.includes('start-ssid'), false)
+  assert.equal(state.events.includes('start-substore-fe'), false)
+  assert.equal(state.events.includes('start-substore-be'), false)
+
+  // 5. listWebdavBackups and webdavDelete flush appConfig before reading WebDAV credentials.
+  state.events.length = 0
+  state.webdavClient.getDirectoryContents = async () => [{ basename: 'a.zip' }]
+  state.webdavClient.deleteFile = async () => {}
+  assert.deepEqual(await backup.listWebdavBackups(), ['a.zip'])
+  assert.ok(state.events.includes('flush-app'))
+  state.events.length = 0
+  await backup.webdavDelete('a.zip')
+  assert.ok(state.events.includes('flush-app'))
 })
 
 test('ssid.ts retries after failure, reacts to pauseSSID edits, preserves manual mode changes, and aborts on stop', async (t) => {

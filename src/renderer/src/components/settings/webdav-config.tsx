@@ -27,6 +27,7 @@ const WebdavConfig: React.FC = () => {
   latestWebdavRef.current = webdav
   const patchAppConfigRef = useRef(patchAppConfig)
   patchAppConfigRef.current = patchAppConfig
+  const inFlightPatchRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     if (appConfig && !dirtyRef.current) {
@@ -44,7 +45,7 @@ const WebdavConfig: React.FC = () => {
       if (timerRef.current) {
         clearTimeout(timerRef.current)
         timerRef.current = null
-        void patchAppConfigRef.current(latestWebdavRef.current)
+        inFlightPatchRef.current = patchAppConfigRef.current(latestWebdavRef.current)
       }
     }
   }, [])
@@ -56,7 +57,7 @@ const WebdavConfig: React.FC = () => {
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => {
       timerRef.current = null
-      void patchAppConfigRef.current(latestWebdavRef.current)
+      inFlightPatchRef.current = patchAppConfigRef.current(latestWebdavRef.current)
     }, 500)
   }
 
@@ -64,11 +65,17 @@ const WebdavConfig: React.FC = () => {
     if (timerRef.current) {
       clearTimeout(timerRef.current)
       timerRef.current = null
-      try {
-        await patchAppConfigIpc(latestWebdavRef.current)
-      } finally {
-        await mutateAppConfig()
-      }
+      const task = (async (): Promise<void> => {
+        try {
+          await patchAppConfigIpc(latestWebdavRef.current)
+        } finally {
+          await mutateAppConfig()
+        }
+      })()
+      inFlightPatchRef.current = task.catch(() => {})
+      await task
+    } else {
+      await inFlightPatchRef.current
     }
   }
 

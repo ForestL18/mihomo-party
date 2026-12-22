@@ -135,6 +135,15 @@ test('floatingWindow serializes trigger/show/close interleavings and resets desi
   assert.ok(state.events.includes('main:appConfigUpdated'))
   assert.ok(state.events.includes('ipc:updateTrayMenu'))
 
+  // Simulate ready-to-show and confirm updateTrayMenu fires after win.show() (Linux label sync).
+  state.events.length = 0
+  fw.floatingWindow.emit('ready-to-show')
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  const showIdx = state.events.indexOf('show')
+  const trayIdx = state.events.indexOf('ipc:updateTrayMenu')
+  assert.ok(showIdx !== -1 && trayIdx > showIdx)
+
   // 2. show -> trigger (close) -> close must end CLOSED.
   state.events.length = 0
   const s2 = fw.showFloatingWindow()
@@ -156,6 +165,8 @@ test('floatingWindow serializes trigger/show/close interleavings and resets desi
   state.events.length = 0
   await fw.triggerFloatingWindow()
   assert.ok(fw.floatingWindow && !fw.floatingWindow.isDestroyed())
+  state.events.length = 0
   await fw.closeFloatingWindow()
   assert.equal(fw.floatingWindow, null)
+  assert.ok(state.events.includes('ipc:updateTrayMenu'))
 })

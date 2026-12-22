@@ -158,12 +158,14 @@ export function webdavRestore(filename: string): Promise<void> {
       if (restoreSuspended) endRestoreSuspend()
       if (!isCoreClosing()) {
         await startOrResumeCore().catch(() => {})
-        void initProfileUpdater(true).catch(() => {})
-        void startSSIDCheck().catch(() => {})
-        const latestAppConfig = await getAppConfig().catch(() => ({}) as Partial<IAppConfig>)
-        if (!canDeferSubStore(latestAppConfig)) {
-          void startSubStoreFrontendServer().catch(() => {})
-          void startSubStoreBackendServer().catch(() => {})
+        if (!isCoreClosing()) {
+          void initProfileUpdater(true).catch(() => {})
+          void startSSIDCheck().catch(() => {})
+          const latestAppConfig = await getAppConfig().catch(() => ({}) as Partial<IAppConfig>)
+          if (!canDeferSubStore(latestAppConfig)) {
+            void startSubStoreFrontendServer().catch(() => {})
+            void startSubStoreBackendServer().catch(() => {})
+          }
         }
       }
       throw error
@@ -173,6 +175,7 @@ export function webdavRestore(filename: string): Promise<void> {
 
 export async function listWebdavBackups(): Promise<string[]> {
   const { createClient } = await import('webdav/dist/node/index.js')
+  await flushAppConfig()
   const {
     webdavUrl = '',
     webdavUsername = '',
@@ -190,6 +193,7 @@ export async function listWebdavBackups(): Promise<string[]> {
 
 export async function webdavDelete(filename: string): Promise<void> {
   const { createClient } = await import('webdav/dist/node/index.js')
+  await flushAppConfig()
   const {
     webdavUrl = '',
     webdavUsername = '',

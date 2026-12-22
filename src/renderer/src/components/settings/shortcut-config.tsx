@@ -236,6 +236,7 @@ const ShortcutInput: React.FC<{
       )}
       <Input
         placeholder={t('shortcuts.input.placeholder')}
+        isDisabled={saving}
         onKeyDown={(e: KeyboardEvent): void => {
           parseShortcut(e, setInputValue)
         }}

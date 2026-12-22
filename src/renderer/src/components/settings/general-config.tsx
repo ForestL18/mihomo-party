@@ -1,5 +1,5 @@
 import { lightDelaySeconds } from '../../../../shared/light-delay'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input, Select, SelectItem, Switch, Tab, Tabs } from '@heroui/react'
@@ -16,6 +16,7 @@ import {
   fetchThemes,
   getFilePath,
   importThemes,
+  patchAppConfig as patchAppConfigIpc,
   relaunchApp,
   resolveThemes,
   showFloatingWindow,
@@ -34,13 +35,28 @@ import { useTranslation } from 'react-i18next'
 const GeneralConfig: React.FC = () => {
   const { t, i18n } = useTranslation()
   const { data: enable = false, mutate: mutateEnable } = useSWR('checkAutoRun', checkAutoRun)
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const [delayDraft, setDelayDraft] = useState<string>()
   const [customThemes, setCustomThemes] = useState<{ key: string; label: string }[]>()
   const [openCSSEditor, setOpenCSSEditor] = useState(false)
   const [fetching, setFetching] = useState(false)
+  const [togglingAutoStart, setTogglingAutoStart] = useState(false)
   const [isRelaunching, setIsRelaunching] = useState(false)
+  const uiShellQueueRef = useRef(Promise.resolve())
   const { setTheme } = useTheme()
+
+  const enqueueUiShellAction = (action: () => Promise<void>): void => {
+    const task = uiShellQueueRef.current.then(async () => {
+      try {
+        await action()
+      } catch (e) {
+        alert(e)
+      } finally {
+        await mutateAppConfig()
+      }
+    })
+    uiShellQueueRef.current = task.catch(() => {})
+  }
   const {
     silentStart = false,
     useDockIcon = true,
@@ -87,11 +103,19 @@ const GeneralConfig: React.FC = () => {
             className="w-[150px]"
             size="sm"
             selectedKeys={[language]}
+            disallowEmptySelection={true}
             aria-label={t('settings.language')}
             onSelectionChange={async (v) => {
-              const newLang = Array.from(v)[0] as 'zh-CN' | 'en-US'
-              await patchAppConfig({ language: newLang })
-              i18n.changeLanguage(newLang)
+              const newLang = Array.from(v)[0] as 'zh-CN' | 'en-US' | undefined
+              if (!newLang) return
+              try {
+                await patchAppConfigIpc({ language: newLang })
+                await i18n.changeLanguage(newLang)
+              } catch (e) {
+                alert(e)
+              } finally {
+                await mutateAppConfig()
+              }
             }}
           >
             <SelectItem key="zh-CN">中文简体</SelectItem>
@@ -102,7 +126,10 @@ const GeneralConfig: React.FC = () => {
           <Switch
             size="sm"
             isSelected={enable}
+            isDisabled={togglingAutoStart}
             onValueChange={async (v) => {
+              if (togglingAutoStart) return
+              setTogglingAutoStart(true)
               try {
                 if (v) {
                   await enableAutoRun()
@@ -112,7 +139,8 @@ const GeneralConfig: React.FC = () => {
               } catch (e) {
                 alert(e)
               } finally {
-                mutateEnable()
+                await mutateEnable()
+                setTogglingAutoStart(false)
               }
             }}
           />
@@ -276,13 +304,15 @@ const GeneralConfig: React.FC = () => {
           <Switch
             size="sm"
             isSelected={showFloating}
-            onValueChange={async (v) => {
-              await patchAppConfig({ showFloatingWindow: v })
-              if (v) {
-                await showFloatingWindow()
-              } else {
-                await closeFloatingWindow()
-              }
+            onValueChange={(v) => {
+              enqueueUiShellAction(async () => {
+                await patchAppConfigIpc({ showFloatingWindow: v })
+                if (v) {
+                  await showFloatingWindow()
+                } else {
+                  await closeFloatingWindow()
+                }
+              })
             }}
           />
         </SettingItem>
@@ -293,9 +323,11 @@ const GeneralConfig: React.FC = () => {
               <Switch
                 size="sm"
                 isSelected={spinFloatingIcon}
-                onValueChange={async (v) => {
-                  await patchAppConfig({ spinFloatingIcon: v })
-                  window.electron.ipcRenderer.send('updateFloatingWindow')
+                onValueChange={(v) => {
+                  enqueueUiShellAction(async () => {
+                    await patchAppConfigIpc({ spinFloatingIcon: v })
+                    window.electron.ipcRenderer.send('updateFloatingWindow')
+                  })
                 }}
               />
             </SettingItem>
@@ -303,13 +335,15 @@ const GeneralConfig: React.FC = () => {
               <Switch
                 size="sm"
                 isSelected={disableTray}
-                onValueChange={async (v) => {
-                  await patchAppConfig({ disableTray: v })
-                  if (v) {
-                    await closeTrayIcon()
-                  } else {
-                    await showTrayIcon()
-                  }
+                onValueChange={(v) => {
+                  enqueueUiShellAction(async () => {
+                    await patchAppConfigIpc({ disableTray: v })
+                    if (v) {
+                      await closeTrayIcon()
+                    } else {
+                      await showTrayIcon()
+                    }
+                  })
                 }}
               />
             </SettingItem>
@@ -335,9 +369,11 @@ const GeneralConfig: React.FC = () => {
               <Switch
                 size="sm"
                 isSelected={showTraffic}
-                onValueChange={async (v) => {
-                  await patchAppConfig({ showTraffic: v })
-                  await startMonitor()
+                onValueChange={(v) => {
+                  enqueueUiShellAction(async () => {
+                    await patchAppConfigIpc({ showTraffic: v })
+                    await startMonitor()
+                  })
                 }}
               />
             </SettingItem>
@@ -366,9 +402,10 @@ const GeneralConfig: React.FC = () => {
               if (isRelaunching) return
               setIsRelaunching(true)
               try {
-                await patchAppConfig({ useWindowFrame: v })
+                await patchAppConfigIpc({ useWindowFrame: v })
                 await relaunchApp()
               } catch (e) {
+                await mutateAppConfig()
                 alert(e)
                 setIsRelaunching(false)
               }

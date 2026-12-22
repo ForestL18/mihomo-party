@@ -121,7 +121,7 @@ const services = `
     state().events.push('cleanup-staged')
     state().cleanedStaged.push(staged)
   }
-  export const uploadRuntimeConfig=async()=>{},startMonitor=async()=>state().monitor?.()
+  export const uploadRuntimeConfig=async()=>{},startMonitor=async(detached=false)=>{state().monitorStarts?.push(detached); return state().monitor?.(detached)}
   export const stopMonitor=async()=>state().monitorStopped=true
   export const mainWindow={webContents:{send:(ch)=>state().ipcSent.push(ch)}}
   export default {
@@ -1002,7 +1002,7 @@ test('quitWithoutCore paused at flushProfileConfig does not call app.exit if con
   assert.equal(state.monitorStopped, true)
 })
 
-test('beginRestoreSuspend rejects after quitWithoutCore commits handingOff', async (t) => {
+test('beginRestoreSuspend rejects and startOrResumeCore no-ops after quitWithoutCore commits handingOff', async (t) => {
   const state = await fixture(t)
   state.config.sysProxy = { mode: 'manual', enable: false }
   state.config.nativeLightMode = false
@@ -1019,16 +1019,21 @@ test('beginRestoreSuspend rejects after quitWithoutCore commits handingOff', asy
 
   const quitPromise = manager.quitWithoutCore()
   await flushEntered.promise
+  assert.equal(manager.isCoreClosing(), true)
+  const childrenBefore = state.children.length
   await assert.rejects(manager.beginRestoreSuspend(), /shutting down/i)
+  assert.equal(await manager.startOrResumeCore(), false)
+  assert.equal(state.children.length, childrenBefore)
   releaseFlush.resolve()
   await quitPromise
   assert.equal(state.quits, 1)
 })
 
-test('quitWithoutCore recovers managed core when shouldAbort flips true during flushProfileConfig', async (t) => {
+test('quitWithoutCore recovers managed core and attached traffic monitor when shouldAbort flips true during flushProfileConfig', async (t) => {
   const state = await fixture(t)
   state.config.sysProxy = { mode: 'manual', enable: false }
   state.config.nativeLightMode = false
+  state.monitorStarts = []
   await manager.startOrResumeCore()
   const initialChildren = state.children.length
 
@@ -1042,6 +1047,7 @@ test('quitWithoutCore recovers managed core when shouldAbort flips true during f
   assert.equal(state.monitorStopped, true)
   assert.equal(manager.hasRunningCore(), true)
   assert.ok(state.children.length > initialChildren)
+  assert.deepEqual(state.monitorStarts, [true, false])
 })
 
 test('macOS startCore calls recoverDNS if withRuntimePublish drift disables TUN', async (t) => {

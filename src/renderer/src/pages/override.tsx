@@ -8,7 +8,11 @@ import {
   Input
 } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
-import { getFilePath, readTextFile } from '@renderer/utils/ipc'
+import {
+  getFilePath,
+  readTextFile,
+  reorderOverrides as reorderOverridesIpc
+} from '@renderer/utils/ipc'
 import { useEffect, useRef, useState } from 'react'
 import { MdContentPaste } from 'react-icons/md'
 import {
@@ -30,7 +34,6 @@ const Override: React.FC = () => {
   const { t } = useTranslation()
   const {
     overrideConfig,
-    reorderOverrides,
     addOverrideItem,
     updateOverrideItem,
     removeOverrideItem,
@@ -59,8 +62,12 @@ const Override: React.FC = () => {
     }
   }
   const pageRef = useRef<HTMLDivElement>(null)
+  const reorderQueueRef = useRef(Promise.resolve())
+  const pendingReordersRef = useRef(0)
+  const latestServerItemsRef = useRef(items)
+  latestServerItemsRef.current = items
 
-  const onDragEnd = async (event: DragEndEvent): Promise<void> => {
+  const onDragEnd = (event: DragEndEvent): void => {
     const { active, over } = event
     if (over && active.id !== over.id) {
       const newOrder = sortedItems.slice()
@@ -69,8 +76,25 @@ const Override: React.FC = () => {
       if (activeIndex === -1 || overIndex === -1) return
       const [moved] = newOrder.splice(activeIndex, 1)
       newOrder.splice(overIndex, 0, moved)
+      const ids = newOrder.map((item) => item.id)
+      pendingReordersRef.current++
       setSortedItems(newOrder)
-      await reorderOverrides(newOrder.map((item) => item.id))
+      const task = reorderQueueRef.current.then(async () => {
+        let failed = false
+        try {
+          await reorderOverridesIpc(ids)
+        } catch (e) {
+          failed = true
+          alert(e)
+        } finally {
+          pendingReordersRef.current--
+          await mutateOverrideConfig()
+          if (failed && pendingReordersRef.current === 0) {
+            setSortedItems(latestServerItemsRef.current)
+          }
+        }
+      })
+      reorderQueueRef.current = task.catch(() => {})
     }
   }
 
@@ -91,26 +115,26 @@ const Override: React.FC = () => {
     const onDrop = async (event: DragEvent): Promise<void> => {
       event.preventDefault()
       event.stopPropagation()
-      if (event.dataTransfer?.files) {
-        const file = event.dataTransfer.files[0]
+      try {
+        const file = event.dataTransfer?.files?.[0]
+        if (!file) return
         if (file.name.endsWith('.js') || file.name.endsWith('.yaml')) {
           const filePath = window.api.webUtils.getPathForFile(file)
           const content = await readTextFile(filePath)
-          try {
-            await addOverrideItem({
-              name: file.name,
-              type: 'local',
-              file: content,
-              ext: file.name.endsWith('.js') ? 'js' : 'yaml'
-            })
-          } finally {
-            setFileOver(false)
-          }
+          await addOverrideItem({
+            name: file.name,
+            type: 'local',
+            file: content,
+            ext: file.name.endsWith('.js') ? 'js' : 'yaml'
+          })
         } else {
           alert(t('override.unsupportedFileType'))
         }
+      } catch (e) {
+        alert(e)
+      } finally {
+        setFileOver(false)
       }
-      setFileOver(false)
     }
 
     pageEl.addEventListener('dragover', onDragOver)
@@ -124,7 +148,9 @@ const Override: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    setSortedItems(items)
+    if (pendingReordersRef.current === 0) {
+      setSortedItems(items)
+    }
   }, [items])
 
   return (

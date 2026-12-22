@@ -42,12 +42,18 @@ const SubStore: React.FC = () => {
     let cancelled = false
     const onUpdate = (updating: boolean, finished?: boolean): void => {
       if (cancelled) return
-      setIsUpdating(updating)
       if (finished) {
-        setIframeKey((k) => k + 1)
-        void loadPorts(() => cancelled).catch((error) => {
-          if (!cancelled) alert(error)
-        })
+        void loadPorts(() => cancelled)
+          .catch((error) => {
+            if (!cancelled) alert(error)
+          })
+          .finally(() => {
+            if (cancelled) return
+            setIframeKey((k) => k + 1)
+            setIsUpdating(false)
+          })
+      } else {
+        setIsUpdating(updating)
       }
     }
     updateListeners.add(onUpdate)

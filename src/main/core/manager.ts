@@ -104,7 +104,11 @@ let pending = Promise.resolve()
 const stoppingChildren = new WeakSet<ChildProcess>()
 
 export function isCoreClosing(): boolean {
-  return closing
+  return closing || handingOff
+}
+
+export function isCoreBusyOrStopping(): boolean {
+  return closing || handingOff || restoring
 }
 
 // A delayed close from an old process must never restart its replacement.
@@ -189,7 +193,7 @@ function recoverIfCurrent(isCurrent: () => boolean): void {
 
 export function startOrResumeCore(): Promise<boolean> {
   return exclusive(async () => {
-    if (closing || restoring) return false
+    if (closing || handingOff || restoring) return false
     let logLevel: IMihomoConfig['log-level'] | undefined
     const recovered = await takeOverCore(async (id) => {
       selectEndpoint(id)
@@ -762,6 +766,11 @@ export async function quitWithoutCore(options?: { shouldAbort?: () => boolean })
           )
         }
       })
+      if (!closing && !restoring && handoffEpoch === myEpoch) {
+        await startMonitor(false).catch((error) =>
+          log(`Cannot restart traffic monitor after aborted handoff: ${error}`)
+        )
+      }
       return
     }
     app.exit()

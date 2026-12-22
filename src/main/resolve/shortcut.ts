@@ -2,7 +2,12 @@ import { app, dialog, globalShortcut, ipcMain, Notification } from 'electron'
 import { mainWindow, triggerMainWindow } from '..'
 import { getAppConfig, getControledMihomoConfig, patchControledMihomoConfig } from '../config'
 import { toggleSysProxy } from '../sys/sysproxy'
-import { applyCoreConfigPatch, quitWithoutCore, restartCore } from '../core/manager'
+import {
+  applyCoreConfigPatch,
+  isCoreBusyOrStopping,
+  quitWithoutCore,
+  restartCore
+} from '../core/manager'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import { setQuitAction } from '../utils/quit-actions'
 import i18next from '../../shared/i18n'
@@ -85,7 +90,9 @@ function createShortcutCallback(action: string): () => void | Promise<void> {
             )
           }).show()
         } catch (error) {
-          dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), String(error))
+          if (!isCoreBusyOrStopping()) {
+            dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), String(error))
+          }
         } finally {
           mainWindow?.webContents.send('controledMihomoConfigUpdated')
           floatingWindow?.webContents.send('controledMihomoConfigUpdated')

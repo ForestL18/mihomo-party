@@ -61,7 +61,9 @@ const ProxyItem: React.FC<Props> = (props) => {
   return (
     <Card
       as="div"
-      onPress={() => onSelect(group.name, proxy.name)}
+      onPress={() => {
+        void Promise.resolve(onSelect(group.name, proxy.name)).catch(() => {})
+      }}
       isPressable
       fullWidth
       shadow="sm"
@@ -89,7 +91,7 @@ const ProxyItem: React.FC<Props> = (props) => {
                   title={t('proxies.unpin')}
                   color="danger"
                   onPress={() => {
-                    void onUnfix(group.name)
+                    void onUnfix(group.name).catch(() => {})
                   }}
                   variant="light"
                   className="h-[20px] p-0 text-sm"
@@ -144,7 +146,7 @@ const ProxyItem: React.FC<Props> = (props) => {
                   title={t('proxies.unpin')}
                   color="danger"
                   onPress={() => {
-                    void onUnfix(group.name)
+                    void onUnfix(group.name).catch(() => {})
                   }}
                   variant="light"
                   className="h-[20px] p-0 text-sm"

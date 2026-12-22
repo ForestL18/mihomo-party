@@ -73,6 +73,7 @@ async function createFloatingWindowInternal(): Promise<void> {
       floatingReady = true
       win.show()
       win.setAlwaysOnTop(true, 'screen-saver')
+      ipcMain.emit('updateTrayMenu')
     })()
   })
   win.on('moved', () => {
@@ -115,6 +116,7 @@ async function closeFloatingWindowInternal(): Promise<void> {
   await showTrayIcon()
   await patchAppConfig({ disableTray: false })
   mainWindow?.webContents.send('appConfigUpdated')
+  ipcMain.emit('updateTrayMenu')
 }
 
 export function showFloatingWindow(): Promise<void> {

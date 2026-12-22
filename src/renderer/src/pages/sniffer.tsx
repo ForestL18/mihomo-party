@@ -82,7 +82,6 @@ const Sniffer: React.FC = () => {
     setSaving(true)
     try {
       await patchControledAndRestart(patch)
-      await mutateControledMihomoConfig()
       if (editVersionRef.current === savedVersion) {
         dirtyRef.current = false
         setChanged(false)
@@ -90,6 +89,7 @@ const Sniffer: React.FC = () => {
     } catch (e) {
       alert(e)
     } finally {
+      await mutateControledMihomoConfig()
       setSaving(false)
     }
   }

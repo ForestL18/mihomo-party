@@ -13,7 +13,12 @@ import { mainWindow, showMainWindow, triggerMainWindow } from '..'
 import { app, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { dataDir, logDir, mihomoCoreDir, mihomoWorkDir } from '../utils/dirs'
 import { setSysProxyEnabled } from '../sys/sysproxy'
-import { applyCoreConfigPatch, quitWithoutCore, restartCore } from '../core/manager'
+import {
+  applyCoreConfigPatch,
+  isCoreBusyOrStopping,
+  quitWithoutCore,
+  restartCore
+} from '../core/manager'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import { setQuitAction } from '../utils/quit-actions'
 import { t } from 'i18next'
@@ -217,7 +222,9 @@ export const buildContextMenu = async (): Promise<Menu> => {
             }
           })
         } catch (error) {
-          dialog.showErrorBox(t('mihomo.error.coreStartFailed'), String(error))
+          if (!isCoreBusyOrStopping()) {
+            dialog.showErrorBox(t('mihomo.error.coreStartFailed'), String(error))
+          }
         } finally {
           mainWindow?.webContents.send('controledMihomoConfigUpdated')
           floatingWindow?.webContents.send('controledMihomoConfigUpdated')
@@ -353,7 +360,14 @@ async function createTrayInternal(): Promise<void> {
   if (process.platform === 'linux') {
     currentTray = new Tray(pngIcon)
     tray = currentTray
-    const menu = await buildContextMenu()
+    let menu: Menu
+    try {
+      menu = await buildContextMenu()
+    } catch (error) {
+      if (!currentTray.isDestroyed()) currentTray.destroy()
+      if (tray === currentTray) tray = null
+      throw error
+    }
     if (tray !== currentTray || currentTray.isDestroyed() || !trayDesired) {
       if (!currentTray.isDestroyed()) currentTray.destroy()
       if (tray === currentTray) tray = null
@@ -412,9 +426,8 @@ async function createTrayInternal(): Promise<void> {
 }
 
 export function createTray(): Promise<void> {
-  trayDesired = true
   return serializeTray(async () => {
-    if (!trayDesired) return
+    trayDesired = true
     await createTrayInternal()
   })
 }
@@ -463,9 +476,8 @@ export function showTrayIcon(): Promise<void> {
 }
 
 export function closeTrayIcon(): Promise<void> {
-  trayDesired = false
   return serializeTray(async () => {
-    if (trayDesired) return
+    trayDesired = false
     detachTrayIpcListeners()
     const currentTray = tray
     tray = null
