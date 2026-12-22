@@ -4,7 +4,7 @@ import { getAppConfig, patchAppConfig as patch } from '@renderer/utils/ipc'
 
 interface AppConfigContextType {
   appConfig: IAppConfig | undefined
-  mutateAppConfig: () => void
+  mutateAppConfig: () => Promise<IAppConfig | undefined>
   patchAppConfig: (value: Partial<IAppConfig>) => Promise<void>
 }
 
@@ -19,7 +19,7 @@ export const AppConfigProvider: React.FC<{ children: ReactNode }> = ({ children 
     } catch (e) {
       alert(e)
     } finally {
-      mutateAppConfig()
+      await mutateAppConfig()
     }
   }
 

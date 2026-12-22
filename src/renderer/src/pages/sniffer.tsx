@@ -3,14 +3,14 @@ import BasePage from '@renderer/components/base/base-page'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
-import { restartCore } from '@renderer/utils/ipc'
-import React, { ReactNode, useState } from 'react'
+import { patchControledAndRestart } from '@renderer/utils/ipc'
+import React, { ReactNode, useRef, useState } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
 
 const Sniffer: React.FC = () => {
   const { t } = useTranslation()
-  const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
+  const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
   const { sniffer } = controledMihomoConfig || {}
   const {
     'parse-pure-ip': parsePureIP = true,
@@ -40,6 +40,9 @@ const Sniffer: React.FC = () => {
     'skip-src-address': skipSrcAddress = []
   } = sniffer || {}
   const [changed, setChanged] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const dirtyRef = useRef(false)
+  const editVersionRef = useRef(0)
   const [values, originSetValues] = useState({
     parsePureIP,
     forceDNSMapping,
@@ -52,7 +55,7 @@ const Sniffer: React.FC = () => {
   })
 
   React.useEffect(() => {
-    if (controledMihomoConfig && !changed) {
+    if (controledMihomoConfig && !dirtyRef.current && !saving) {
       originSetValues({
         parsePureIP,
         forceDNSMapping,
@@ -64,20 +67,30 @@ const Sniffer: React.FC = () => {
         skipSrcAddress
       })
     }
-  }, [controledMihomoConfig, changed])
+  }, [controledMihomoConfig, saving])
 
   const setValues = (v: typeof values): void => {
+    editVersionRef.current++
+    dirtyRef.current = true
     originSetValues(v)
     setChanged(true)
   }
 
   const onSave = async (patch: Partial<IMihomoConfig>): Promise<void> => {
+    if (saving) return
+    const savedVersion = editVersionRef.current
+    setSaving(true)
     try {
-      setChanged(false)
-      await patchControledMihomoConfig(patch)
-      await restartCore()
+      await patchControledAndRestart(patch)
+      await mutateControledMihomoConfig()
+      if (editVersionRef.current === savedVersion) {
+        dirtyRef.current = false
+        setChanged(false)
+      }
     } catch (e) {
       alert(e)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -136,7 +149,7 @@ const Sniffer: React.FC = () => {
 
   return (
     <BasePage
-      keepWindow={changed}
+      keepWindow={changed || saving}
       title={t('sniffer.title')}
       header={
         changed && (
@@ -144,6 +157,8 @@ const Sniffer: React.FC = () => {
             size="sm"
             className="app-nodrag"
             color="primary"
+            isLoading={saving}
+            isDisabled={saving}
             onPress={() =>
               onSave({
                 sniffer: {

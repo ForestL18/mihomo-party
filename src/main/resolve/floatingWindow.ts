@@ -6,6 +6,7 @@ import { join } from 'path'
 import { getAppConfig, patchAppConfig } from '../config'
 import { applyTheme, resetFloatingThemeKey } from './theme'
 import { buildContextMenu, showTrayIcon } from './tray'
+import { mainWindow } from '..'
 
 export let floatingWindow: BrowserWindow | null = null
 let floatingPending = Promise.resolve()
@@ -22,16 +23,15 @@ function serializeFloating<T>(action: () => Promise<T>): Promise<T> {
 
 async function createFloatingWindowInternal(): Promise<void> {
   if (floatingWindow && !floatingWindow.isDestroyed()) {
-    floatingWindow.show()
+    if (floatingWindow.isVisible()) floatingWindow.show()
     return
   }
   const floatingWindowState = windowStateKeeper({
     file: 'floating-window-state.json'
   })
-  const { customTheme = 'default.css' } = await getAppConfig()
   if (!floatingDesired) return
   if (floatingWindow && !floatingWindow.isDestroyed()) {
-    floatingWindow.show()
+    if (floatingWindow.isVisible()) floatingWindow.show()
     return
   }
   const win = new BrowserWindow({
@@ -60,10 +60,17 @@ async function createFloatingWindowInternal(): Promise<void> {
   win.on('hide', syncStreams)
   floatingWindowState.manage(win)
   win.on('ready-to-show', () => {
-    if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
-    void applyTheme(customTheme).catch(() => {})
-    win.show()
-    win.setAlwaysOnTop(true, 'screen-saver')
+    void (async (): Promise<void> => {
+      if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
+      const { customTheme = 'default.css' } = await getAppConfig().catch(() => ({
+        customTheme: 'default.css'
+      }))
+      if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
+      await applyTheme(customTheme).catch(() => {})
+      if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
+      win.show()
+      win.setAlwaysOnTop(true, 'screen-saver')
+    })()
   })
   win.on('moved', () => {
     if (win === floatingWindow && !win.isDestroyed()) floatingWindowState.saveState(win)
@@ -101,6 +108,7 @@ async function closeFloatingWindowInternal(): Promise<void> {
   }
   await showTrayIcon()
   await patchAppConfig({ disableTray: false })
+  mainWindow?.webContents.send('appConfigUpdated')
 }
 
 export function showFloatingWindow(): Promise<void> {
@@ -113,7 +121,7 @@ export function showFloatingWindow(): Promise<void> {
 
 export function triggerFloatingWindow(): Promise<void> {
   return serializeFloating(async () => {
-    if (floatingWindow && !floatingWindow.isDestroyed() && floatingWindow.isVisible()) {
+    if (floatingDesired || (floatingWindow && !floatingWindow.isDestroyed())) {
       floatingDesired = false
       await patchAppConfig({ showFloatingWindow: false })
       await closeFloatingWindowInternal()

@@ -193,20 +193,34 @@ export const buildContextMenu = async (): Promise<Menu> => {
       checked: tun?.enable ?? false,
       click: async (item): Promise<void> => {
         const enable = item.checked
+        let prevTun: Partial<IMihomoConfig['tun']> | undefined
+        let prevDnsEnable: boolean | undefined
         try {
           await restartCore({
+            throwOnError: true,
             beforeRestart: async () => {
+              const { tun: currentTun, dns } = await getControledMihomoConfig()
+              prevTun = structuredClone(currentTun)
+              prevDnsEnable = dns?.enable
               await patchControledMihomoConfig(
                 enable ? { tun: { enable }, dns: { enable: true } } : { tun: { enable } },
                 { skipGenerate: true }
               )
-              mainWindow?.webContents.send('controledMihomoConfigUpdated')
-              floatingWindow?.webContents.send('controledMihomoConfigUpdated')
+            },
+            rollback: async () => {
+              await patchControledMihomoConfig(
+                prevDnsEnable !== undefined
+                  ? { tun: prevTun ?? { enable: false }, dns: { enable: prevDnsEnable } }
+                  : { tun: prevTun ?? { enable: false } },
+                { skipGenerate: true }
+              )
             }
           })
         } catch {
           // ignore
         } finally {
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          floatingWindow?.webContents.send('controledMihomoConfigUpdated')
           ipcMain.emit('updateTrayMenu')
         }
       }
@@ -222,7 +236,8 @@ export const buildContextMenu = async (): Promise<Menu> => {
           label: item.name,
           checked: item.id === current,
           click: async (): Promise<void> => {
-            if (item.id === current) return
+            const { current: liveCurrent } = await getProfileConfig()
+            if (item.id === liveCurrent) return
             try {
               await changeCurrentProfile(item.id)
             } catch (error) {
@@ -291,7 +306,9 @@ export const buildContextMenu = async (): Promise<Menu> => {
       label: t('actions.lightMode.button'),
       type: 'normal',
       accelerator: quitWithoutCoreShortcut,
-      click: quitWithoutCore
+      click: (): void => {
+        void quitWithoutCore()
+      }
     },
     {
       id: 'restart',

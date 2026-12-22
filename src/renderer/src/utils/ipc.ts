@@ -231,6 +231,10 @@ export async function setSysProxyEnabled(enable: boolean): Promise<boolean> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('setSysProxyEnabled', enable))
 }
 
+export async function refreshSysProxyIfEnabled(): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('refreshSysProxyIfEnabled'))
+}
+
 export async function manualGrantCorePermition(): Promise<void> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('manualGrantCorePermition'))
 }

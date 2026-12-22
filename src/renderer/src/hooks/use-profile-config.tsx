@@ -13,7 +13,7 @@ interface ProfileConfigContextType {
   profileConfig: IProfileConfig | undefined
   reorderProfiles: (ids: string[]) => Promise<void>
   mutateProfileConfig: () => void
-  addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
+  addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean>
   updateProfileItem: (item: IProfileItem) => Promise<void>
   removeProfileItem: (id: string) => Promise<void>
   changeCurrentProfile: (id: string) => Promise<void>
@@ -37,11 +37,13 @@ export const ProfileConfigProvider: React.FC<{ children: ReactNode }> = ({ child
     }
   }
 
-  const addProfileItem = async (item: Partial<IProfileItem>): Promise<void> => {
+  const addProfileItem = async (item: Partial<IProfileItem>): Promise<boolean> => {
     try {
       await add(item)
+      return true
     } catch (e) {
       alert(e)
+      return false
     } finally {
       mutateProfileConfig()
       window.electron.ipcRenderer.send('updateTrayMenu')

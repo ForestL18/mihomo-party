@@ -142,7 +142,9 @@ async function configurePacServer(
   pacServer = undefined
   pacPort = 0
   if (prev?.listening) {
-    await new Promise<void>((resolve) => prev.close(() => resolve()))
+    const closed = new Promise<void>((resolve) => prev.close(() => resolve()))
+    prev.closeAllConnections?.()
+    await closed
   } else {
     prev?.close()
   }
@@ -194,7 +196,9 @@ async function stopSubStoreFrontendInternal(): Promise<void> {
   subStoreFrontendServer = undefined
   subStoreFrontendPort = 0
   if (server?.listening) {
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()))
+    server.closeAllConnections?.()
+    await closed
   }
 }
 

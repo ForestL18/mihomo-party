@@ -125,10 +125,13 @@ const Profiles: React.FC = () => {
   }, [subs, collections])
   const handleImport = useCallback(async (): Promise<void> => {
     if (importing || !url.trim()) return
+    const submittedUrl = url
     setImporting(true)
     try {
-      await addProfileItem({ name: '', type: 'remote', url, useProxy })
-      setUrl('')
+      const ok = await addProfileItem({ name: '', type: 'remote', url: submittedUrl, useProxy })
+      if (ok) {
+        setUrl((prev) => (prev === submittedUrl ? '' : prev))
+      }
     } finally {
       setImporting(false)
     }

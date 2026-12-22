@@ -65,3 +65,13 @@ export function resetAppConfigCache(): Promise<void> {
     appConfig = undefined
   })
 }
+
+export function withAppConfigLock<T>(action: () => Promise<T>): Promise<T> {
+  return commitApp(async () => {
+    try {
+      return await action()
+    } finally {
+      appConfig = undefined
+    }
+  })
+}

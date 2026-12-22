@@ -266,3 +266,61 @@ test('Sub-Store ports reset to 0 on stop and ensureFrontendPort returns 0 when d
   await server.stopSubStoreFrontendServer()
   assert.equal(server.subStoreFrontendPort, 0)
 })
+
+test('refreshSysProxyIfEnabled does not re-enable proxy after concurrent disable', async (t) => {
+  const sysproxy = await import('../src/main/sys/sysproxy.ts')
+  const state = proxyFixture(t)
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+    delete globalThis.serverPatchAppConfig
+  })
+  globalThis.serverPatchAppConfig = async (patch) => {
+    if (patch.sysProxy) {
+      globalThis.serverAppConfig.sysProxy = {
+        ...globalThis.serverAppConfig.sysProxy,
+        ...patch.sysProxy
+      }
+    }
+  }
+
+  state.entered = Promise.withResolvers()
+  state.delay = 'set'
+  const disabling = sysproxy.setSysProxyEnabled(false)
+  const finish = await state.entered.promise
+  const refreshing = sysproxy.refreshSysProxyIfEnabled()
+  finish()
+  await Promise.all([disabling, refreshing])
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(state.url, undefined)
+  assert.equal(server.pacPort, 0)
+
+  // When enabled, refreshSysProxyIfEnabled re-applies OS proxy.
+  await sysproxy.setSysProxyEnabled(true)
+  state.calls.length = 0
+  await sysproxy.refreshSysProxyIfEnabled()
+  assert.deepEqual(state.calls, ['set', 'pac'])
+  assert.ok(server.pacPort > 0)
+  await sysproxy.setSysProxyEnabled(false)
+})
+
+test('stopPacServer closes open HTTP keep-alive connections without stalling', async () => {
+  const http = await import('node:http')
+  await server.startPacServer()
+  const port = server.pacPort
+  assert.ok(port > 0)
+  const agent = new http.Agent({ keepAlive: true })
+  await new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/pac', agent }, (res) => {
+      res.resume()
+      res.on('end', resolve)
+    })
+    req.on('error', reject)
+  })
+  const start = Date.now()
+  await server.stopPacServer()
+  const elapsed = Date.now() - start
+  agent.destroy()
+  assert.equal(server.pacPort, 0)
+  assert.ok(elapsed < 1000, `stopPacServer stalled for ${elapsed}ms with keep-alive socket`)
+})

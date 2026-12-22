@@ -28,21 +28,45 @@ const SubStoreConfig: React.FC = () => {
 
   const [customSubStoreUrlValue, setCustomSubStoreUrlValue] = useState(customSubStoreUrl)
   const customUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const customUrlPendingRef = useRef<string | undefined>(undefined)
+  const customUrlSavingRef = useRef(false)
+  const patchAppConfigRef = useRef(patchAppConfig)
+  patchAppConfigRef.current = patchAppConfig
+  const subStoreToggleQueueRef = useRef(Promise.resolve())
+
   useEffect(() => {
-    if (!customUrlTimerRef.current && customSubStoreUrl !== undefined) {
+    if (
+      !customUrlTimerRef.current &&
+      !customUrlSavingRef.current &&
+      customSubStoreUrl !== undefined
+    ) {
       setCustomSubStoreUrlValue(customSubStoreUrl)
     }
   }, [customSubStoreUrl])
   useEffect(() => {
     return (): void => {
-      if (customUrlTimerRef.current) clearTimeout(customUrlTimerRef.current)
+      if (customUrlTimerRef.current) {
+        clearTimeout(customUrlTimerRef.current)
+        customUrlTimerRef.current = null
+        if (customUrlPendingRef.current !== undefined) {
+          void patchAppConfigRef.current({ customSubStoreUrl: customUrlPendingRef.current })
+          customUrlPendingRef.current = undefined
+        }
+      }
     }
   }, [])
   const setCustomSubStoreUrl = (v: string): void => {
+    customUrlPendingRef.current = v
     if (customUrlTimerRef.current) clearTimeout(customUrlTimerRef.current)
     customUrlTimerRef.current = setTimeout(() => {
       customUrlTimerRef.current = null
-      void patchAppConfig({ customSubStoreUrl: v })
+      const pending = customUrlPendingRef.current
+      customUrlPendingRef.current = undefined
+      if (pending === undefined) return
+      customUrlSavingRef.current = true
+      void patchAppConfigRef.current({ customSubStoreUrl: pending }).finally(() => {
+        customUrlSavingRef.current = false
+      })
     }, 500)
   }
   const [subStoreBackendSyncCronValue, setSubStoreBackendSyncCronValue] =
@@ -58,19 +82,22 @@ const SubStoreConfig: React.FC = () => {
         <Switch
           size="sm"
           isSelected={useSubStore}
-          onValueChange={async (v) => {
-            try {
-              await patchAppConfig({ useSubStore: v })
-              if (v) {
-                await startSubStoreFrontendServer()
-                await startSubStoreBackendServer()
-              } else {
-                await stopSubStoreFrontendServer()
-                await stopSubStoreBackendServer()
+          onValueChange={(v) => {
+            const task = subStoreToggleQueueRef.current.then(async () => {
+              try {
+                await patchAppConfig({ useSubStore: v })
+                if (v) {
+                  await startSubStoreFrontendServer()
+                  await startSubStoreBackendServer()
+                } else {
+                  await stopSubStoreFrontendServer()
+                  await stopSubStoreBackendServer()
+                }
+              } catch (e) {
+                alert(e)
               }
-            } catch (e) {
-              alert(e)
-            }
+            })
+            subStoreToggleQueueRef.current = task.catch(() => {})
           }}
         />
       </SettingItem>

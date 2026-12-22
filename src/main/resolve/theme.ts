@@ -63,21 +63,21 @@ export function resolveThemes(): Promise<{ key: string; label: string }[]> {
   })
 }
 
-export function fetchThemes(): Promise<void> {
-  return serializeTheme(async () => {
-    const zipUrl =
-      'https://github.com/mihomo-party-org/theme-hub/releases/download/latest/themes.zip'
-    const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
-    const zipData = await axios.get(zipUrl, {
-      responseType: 'arraybuffer',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      proxy: {
-        protocol: 'http',
-        host: '127.0.0.1',
-        port: mixedPort
-      }
-    })
-    const zip = new AdmZip(Buffer.from(zipData.data))
+export async function fetchThemes(): Promise<void> {
+  const zipUrl = 'https://github.com/mihomo-party-org/theme-hub/releases/download/latest/themes.zip'
+  const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
+  const zipData = await axios.get(zipUrl, {
+    responseType: 'arraybuffer',
+    timeout: 30_000,
+    headers: { 'Content-Type': 'application/octet-stream' },
+    proxy: {
+      protocol: 'http',
+      host: '127.0.0.1',
+      port: mixedPort
+    }
+  })
+  const zip = new AdmZip(Buffer.from(zipData.data))
+  await serializeTheme(async () => {
     zip.extractAllTo(themesDir(), true)
   })
 }
@@ -117,28 +117,42 @@ export function writeTheme(theme: string, css: string): Promise<void> {
 export function applyTheme(theme: string): Promise<void> {
   return serializeTheme(async () => {
     const css = await readThemeInternal(theme)
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    const main = mainWindow
+    if (main && !main.isDestroyed()) {
       try {
         if (insertedCSSKeyMain) {
-          await mainWindow.webContents.removeInsertedCSS(insertedCSSKeyMain)
+          const prevKey = insertedCSSKeyMain
           insertedCSSKeyMain = undefined
+          await main.webContents.removeInsertedCSS(prevKey)
         }
-        insertedCSSKeyMain = await mainWindow.webContents.insertCSS(css)
+        if (main === mainWindow && !main.isDestroyed()) {
+          const nextKey = await main.webContents.insertCSS(css)
+          if (main === mainWindow && !main.isDestroyed()) {
+            insertedCSSKeyMain = nextKey
+          }
+        }
       } catch {
-        insertedCSSKeyMain = undefined
+        if (main === mainWindow) insertedCSSKeyMain = undefined
       }
     } else {
       insertedCSSKeyMain = undefined
     }
-    if (floatingWindow && !floatingWindow.isDestroyed()) {
+    const floating = floatingWindow
+    if (floating && !floating.isDestroyed()) {
       try {
         if (insertedCSSKeyFloating) {
-          await floatingWindow.webContents.removeInsertedCSS(insertedCSSKeyFloating)
+          const prevKey = insertedCSSKeyFloating
           insertedCSSKeyFloating = undefined
+          await floating.webContents.removeInsertedCSS(prevKey)
         }
-        insertedCSSKeyFloating = await floatingWindow.webContents.insertCSS(css)
+        if (floating === floatingWindow && !floating.isDestroyed()) {
+          const nextKey = await floating.webContents.insertCSS(css)
+          if (floating === floatingWindow && !floating.isDestroyed()) {
+            insertedCSSKeyFloating = nextKey
+          }
+        }
       } catch {
-        insertedCSSKeyFloating = undefined
+        if (floating === floatingWindow) insertedCSSKeyFloating = undefined
       }
     } else {
       insertedCSSKeyFloating = undefined

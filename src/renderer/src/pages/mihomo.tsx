@@ -8,11 +8,11 @@ import { platform } from '@renderer/utils/init'
 import { FaNetworkWired } from 'react-icons/fa'
 import { IoMdCloudDownload } from 'react-icons/io'
 import {
-  getAppConfig,
   mihomoUpgrade,
+  patchControledAndRestart,
+  refreshSysProxyIfEnabled,
   restartCore,
-  startSubStoreBackendServer,
-  triggerSysProxy
+  startSubStoreBackendServer
 } from '@renderer/utils/ipc'
 import React, { useState } from 'react'
 import InterfaceModal from '@renderer/components/mihomo/interface-modal'
@@ -37,7 +37,7 @@ const Mihomo: React.FC = () => {
     skipSafePathCheck,
     safePaths = ''
   } = appConfig || {}
-  const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
+  const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
   const {
     ipv6,
     'external-controller': externalController = '',
@@ -73,7 +73,13 @@ const Mihomo: React.FC = () => {
   const [authenticationInput, setAuthenticationInput] = useState(authentication)
   const [skipAuthPrefixesInput, setSkipAuthPrefixesInput] = useState(skipAuthPrefixes)
   const [upgrading, setUpgrading] = useState(false)
+  const [savingMixedPort, setSavingMixedPort] = useState(false)
   const [lanOpen, setLanOpen] = useState(false)
+
+  const lanAllowedIpsKey = JSON.stringify(lanAllowedIps)
+  const lanDisallowedIpsKey = JSON.stringify(lanDisallowedIps)
+  const authenticationKey = JSON.stringify(authentication)
+  const skipAuthPrefixesKey = JSON.stringify(skipAuthPrefixes)
 
   React.useEffect(() => {
     setSafePathsInput(safePaths)
@@ -101,20 +107,25 @@ const Mihomo: React.FC = () => {
   }, [secret])
   React.useEffect(() => {
     setLanAllowedIpsInput(lanAllowedIps)
-  }, [lanAllowedIps])
+  }, [lanAllowedIpsKey])
   React.useEffect(() => {
     setLanDisallowedIpsInput(lanDisallowedIps)
-  }, [lanDisallowedIps])
+  }, [lanDisallowedIpsKey])
   React.useEffect(() => {
     setAuthenticationInput(authentication)
-  }, [authentication])
+  }, [authenticationKey])
   React.useEffect(() => {
     setSkipAuthPrefixesInput(skipAuthPrefixes)
-  }, [skipAuthPrefixes])
+  }, [skipAuthPrefixesKey])
 
   const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    await patchControledMihomoConfig(patch)
-    await restartCore()
+    try {
+      await patchControledAndRestart(patch)
+    } catch (e) {
+      alert(e)
+    } finally {
+      await mutateControledMihomoConfig()
+    }
   }
 
   const handleConfigChangeWithRestart = async (key: string, value: any) => {
@@ -131,7 +142,7 @@ const Mihomo: React.FC = () => {
   return (
     <>
       {lanOpen && <InterfaceModal onClose={() => setLanOpen(false)} />}
-      <BasePage keepWindow={upgrading} title={t('mihomo.title')}>
+      <BasePage keepWindow={upgrading || savingMixedPort} title={t('mihomo.title')}>
         <SettingCard>
           <SettingItem
             title={t('mihomo.coreVersion')}
@@ -191,12 +202,19 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   color="primary"
                   className="mr-2"
+                  isLoading={savingMixedPort}
+                  isDisabled={savingMixedPort}
                   onPress={async () => {
-                    await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
-                    await startSubStoreBackendServer()
-                    const latestAppConfig = await getAppConfig()
-                    if (latestAppConfig.sysProxy?.enable) {
-                      await triggerSysProxy(true)
+                    if (savingMixedPort) return
+                    setSavingMixedPort(true)
+                    try {
+                      await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
+                      await startSubStoreBackendServer()
+                      await refreshSysProxyIfEnabled()
+                    } catch (e) {
+                      alert(e)
+                    } finally {
+                      setSavingMixedPort(false)
                     }
                   }}
                 >

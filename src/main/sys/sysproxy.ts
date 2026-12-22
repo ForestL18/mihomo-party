@@ -126,6 +126,16 @@ export function toggleSysProxy(): Promise<boolean> {
   })
 }
 
+export function refreshSysProxyIfEnabled(): Promise<void> {
+  return queueSysProxy(async () => {
+    const {
+      sysProxy: { enable }
+    } = await getAppConfig()
+    if (!enable) return
+    await applySysProxy(true)
+  })
+}
+
 export function flushSysProxy(): Promise<void> {
   return proxyPending
 }

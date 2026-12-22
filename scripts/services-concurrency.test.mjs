@@ -71,6 +71,7 @@ const configStub = `
   const s = () => globalThis.servicesTestState
   export const getAppConfig = async () => s().appConfig
   export const getControledMihomoConfig = async () => s().controled
+  export const patchControledMihomoConfig = async (patch) => { Object.assign(s().controled, patch) }
   export const flushAppConfig = async () => { s().events.push('flush-app') }
   export const flushControledMihomoConfig = async () => { s().events.push('flush-controled') }
   export const flushProfileConfig = async () => { s().events.push('flush-profile') }
@@ -79,17 +80,28 @@ const configStub = `
   export const resetControledMihomoConfigCache = async () => { s().events.push('reset-controled') }
   export const resetProfileConfigCache = async () => { s().events.push('reset-profile') }
   export const resetOverrideConfigCache = async () => { s().events.push('reset-override') }
+  export const withAppConfigLock = async (fn) => { s().events.push('lock-app'); try { return await fn() } finally { s().events.push('reset-app') } }
+  export const withControledMihomoConfigLock = async (fn) => { s().events.push('lock-controled'); try { return await fn() } finally { s().events.push('reset-controled') } }
+  export const withOverrideConfigLock = async (fn) => { s().events.push('lock-override'); try { return await fn() } finally { s().events.push('reset-override') } }
+  export const withProfileConfigLock = async (fn) => { s().events.push('lock-profile'); try { return await fn() } finally { s().events.push('reset-profile') } }
 `
 
 const backupDepsStub = `
   const s = () => globalThis.servicesTestState
   export const clearProfileUpdaters = () => { s().events.push('clear-updaters') }
+  export const initProfileUpdater = async () => { s().events.push('init-updaters') }
   export const stopCore = async () => { s().events.push('stop-core') }
+  export const suspendCoreForRestore = async () => { s().events.push('suspend-core') }
+  export const startOrResumeCore = async () => { s().events.push('resume-core') }
+  export const restartCore = async (opts) => { await opts?.beforeRestart?.() }
+  export const quitWithoutCore = async () => {}
   export const stopSSIDCheck = () => { s().events.push('stop-ssid') }
+  export const startSSIDCheck = async () => { s().events.push('start-ssid') }
   export const stopSubStoreBackendServer = async () => { s().events.push('stop-substore-be') }
   export const stopSubStoreFrontendServer = async () => { s().events.push('stop-substore-fe') }
   export const applyCoreConfigPatch = async (patch) => await s().applyCoreConfigPatch(patch)
   export const getDefaultDevice = async () => 'en0'
+  export const toggleSysProxy = async () => true
   export const mihomoIpcPath = '/tmp/mock.sock'
 `
 
@@ -98,11 +110,20 @@ const webdavStub = `
 `
 
 const electronStub = `
-  export const ipcMain = { emit: (ev) => globalThis.servicesTestState.events.push('ipc:' + ev) }
+  const s = () => globalThis.servicesTestState
+  export const app = { relaunch: () => {}, quit: () => {} }
+  export const ipcMain = { emit: (ev) => s().events.push('ipc:' + ev) }
   export const net = { isOnline: () => true }
+  export class Notification { show() {} }
+  export const globalShortcut = {
+    register: (acc, cb) => s().shortcuts.register(acc, cb),
+    unregister: (acc) => s().shortcuts.unregister(acc),
+    isRegistered: (acc) => s().shortcuts.isRegistered(acc)
+  }
 `
 
 const indexStub = `
+  export const triggerMainWindow = () => {}
   export let mainWindow = {
     isDestroyed: () => globalThis.servicesTestState.mainWindow?.isDestroyed?.() ?? false,
     webContents: {
@@ -114,6 +135,7 @@ const indexStub = `
 `
 
 const floatingStub = `
+  export const triggerFloatingWindow = async () => {}
   export let floatingWindow = {
     isDestroyed: () => globalThis.servicesTestState.floatingWindow?.isDestroyed?.() ?? true,
     webContents: {
@@ -164,6 +186,7 @@ const hooks = registerHooks({
       parent.endsWith('/sys/ssid.ts') ||
       parent.endsWith('/resolve/gistApi.ts') ||
       parent.endsWith('/resolve/theme.ts') ||
+      parent.endsWith('/resolve/shortcut.ts') ||
       parent.endsWith('/sys/autoRun.ts') ||
       parent.endsWith('/core/mihomoApi.ts')
     ) {
@@ -176,6 +199,7 @@ const hooks = registerHooks({
         specifier === '../core/manager' ||
         specifier === './manager' ||
         specifier === '../sys/ssid' ||
+        specifier === '../sys/sysproxy' ||
         specifier === './server'
       ) {
         return {
@@ -209,11 +233,14 @@ const hooks = registerHooks({
           shortCircuit: true,
           url: 'data:text/javascript,' + encodeURIComponent(childProcessStub)
         }
-      if (specifier === 'i18next')
+      if (specifier === 'i18next' || specifier === '../../shared/i18n')
         return {
           shortCircuit: true,
-          url: 'data:text/javascript,' + encodeURIComponent('export const t = (k) => k')
+          url:
+            'data:text/javascript,' +
+            encodeURIComponent('export const t = (k) => k; export default { t }')
         }
+      if (specifier === '../utils/quit-actions') return next('../utils/quit-actions.ts', context)
       if (specifier === '../resolve/tray')
         return {
           shortCircuit: true,
@@ -234,6 +261,7 @@ const backup = await import('../src/main/resolve/backup.ts')
 const ssid = await import('../src/main/sys/ssid.ts')
 const gistApi = await import('../src/main/resolve/gistApi.ts')
 const theme = await import('../src/main/resolve/theme.ts')
+const shortcut = await import('../src/main/resolve/shortcut.ts')
 const autoRun = await import('../src/main/sys/autoRun.ts')
 const quitActions = await import('../src/main/utils/quit-actions.ts')
 const mihomoApi = await import('../src/main/core/mihomoApi.ts')
@@ -248,8 +276,8 @@ after(async () => {
   await rm(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('webdavRestore quiesces services, flushes & invalidates caches, rejects zip traversal, and serializes with backup', async () => {
-  // 1. Unsafe zip entry path traversal is rejected before stopping core or writing files.
+test('webdavRestore quiesces services, locks & invalidates caches, rejects zip traversal, recovers on failure, and serializes with backup', async () => {
+  // 1. Unsafe zip entry path traversal is rejected before suspending core or writing files.
   const evilZip = new AdmZip()
   evilZip.addFile('xx/escaped.txt', Buffer.from('pwned'))
   const evilBuf = Buffer.from(evilZip.toBuffer())
@@ -263,10 +291,10 @@ test('webdavRestore quiesces services, flushes & invalidates caches, rejects zip
   state.events.length = 0
   state.webdavClient.getFileContents = async () => evilBuf
   await assert.rejects(backup.webdavRestore('evil.zip'), /Unsafe backup entry path/)
-  assert.equal(state.events.includes('stop-core'), false)
+  assert.equal(state.events.includes('suspend-core'), false)
   assert.equal(existsSync(join(dir, '..', 'escaped.txt')), false)
 
-  // 2. Valid restore quiesces background services, flushes configs, extracts, and resets caches.
+  // 2. Valid restore quiesces background services, suspends core, extracts under all 4 config locks, and resets caches.
   const goodZip = new AdmZip()
   goodZip.addFile('config.yaml', Buffer.from('language: zh-CN\n'))
   state.events.length = 0
@@ -297,13 +325,15 @@ test('webdavRestore quiesces services, flushes & invalidates caches, rejects zip
   const putIdx = state.events.indexOf('backup-put')
   assert.ok(state.events.includes('clear-updaters'))
   assert.ok(state.events.includes('stop-ssid'))
-  assert.ok(state.events.includes('stop-core'))
+  assert.ok(state.events.includes('suspend-core'))
+  assert.ok(state.events.includes('lock-app'))
+  assert.ok(state.events.includes('lock-profile'))
   assert.ok(state.events.includes('stop-substore-be'))
   assert.ok(state.events.includes('stop-substore-fe'))
   assert.ok(resetIdx !== -1 && putIdx > resetIdx)
 })
 
-test('ssid.ts retries after applyCoreConfigPatch failure and stopSSIDCheck aborts in-flight checks', async (t) => {
+test('ssid.ts retries after failure, reacts to pauseSSID edits, preserves manual mode changes, and aborts on stop', async (t) => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
   t.after(() => {
@@ -313,10 +343,12 @@ test('ssid.ts retries after applyCoreConfigPatch failure and stopSSIDCheck abort
 
   // First attempt fails -> lastSSID must not be recorded so second attempt retries.
   let attempts = 0
+  state.appConfig.pauseSSID = ['CorpWiFi']
+  state.controled.mode = 'rule'
   state.ssidStdout = 'CorpWiFi\n'
   state.applyCoreConfigPatch = async (patch) => {
     attempts++
-    assert.equal(patch.mode, 'direct')
+    state.controled.mode = patch.mode
     if (attempts === 1) throw new Error('core busy')
   }
 
@@ -324,9 +356,31 @@ test('ssid.ts retries after applyCoreConfigPatch failure and stopSSIDCheck abort
   assert.equal(attempts, 1)
   await ssid.checkSSID()
   assert.equal(attempts, 2)
-  // Third attempt with same SSID is now skipped because lastSSID succeeded.
+  assert.equal(state.controled.mode, 'direct')
+  // Third attempt with same SSID & same pauseSSID is skipped.
   await ssid.checkSSID()
   assert.equal(attempts, 2)
+
+  // Editing pauseSSID while still on CorpWiFi must trigger re-evaluation -> back to 'rule'.
+  state.appConfig.pauseSSID = ['OtherWiFi']
+  await ssid.checkSSID()
+  assert.equal(attempts, 3)
+  assert.equal(state.controled.mode, 'rule')
+
+  // Manual mode change during in-flight getCurrentSSID() must NOT be clobbered.
+  const modeRaceEntered = Promise.withResolvers()
+  const modeRaceRelease = Promise.withResolvers()
+  state.ssidStdout = (cb) => {
+    modeRaceEntered.resolve()
+    modeRaceRelease.promise.then(() => cb(null, { stdout: 'OtherWiFi\n' }))
+  }
+  const raceCheck = ssid.checkSSID()
+  await modeRaceEntered.promise
+  state.controled.mode = 'global'
+  modeRaceRelease.resolve()
+  await raceCheck
+  assert.equal(attempts, 3)
+  assert.equal(state.controled.mode, 'global')
 
   // In-flight check aborted by stopSSIDCheck must not call applyCoreConfigPatch.
   const entered = Promise.withResolvers()
@@ -340,7 +394,44 @@ test('ssid.ts retries after applyCoreConfigPatch failure and stopSSIDCheck abort
   ssid.stopSSIDCheck()
   release.resolve()
   await pending
-  assert.equal(attempts, 2)
+  assert.equal(attempts, 3)
+})
+
+test('shortcut.ts preserves old shortcut on failed register, handles duplicate confirm, and avoids leaking old keys on rapid updates', async () => {
+  const registered = new Map()
+  const conflictKey = 'Ctrl+Conflict'
+  state.shortcuts = {
+    register: (acc, cb) => {
+      if (acc === conflictKey || registered.has(acc)) return false
+      registered.set(acc, cb)
+      return true
+    },
+    unregister: (acc) => {
+      registered.delete(acc)
+    },
+    isRegistered: (acc) => registered.has(acc)
+  }
+
+  // Register Ctrl+1 cleanly.
+  assert.equal(await shortcut.registerShortcut('', 'Ctrl+1', 'showWindowShortcut'), true)
+  assert.deepEqual([...registered.keys()], ['Ctrl+1'])
+
+  // Failed registration of conflicting key MUST keep Ctrl+1 active.
+  assert.equal(await shortcut.registerShortcut('Ctrl+1', conflictKey, 'showWindowShortcut'), false)
+  assert.deepEqual([...registered.keys()], ['Ctrl+1'])
+
+  // Duplicate Confirm with stale oldShortcut succeeds idempotently.
+  assert.equal(await shortcut.registerShortcut('', 'Ctrl+1', 'showWindowShortcut'), true)
+  assert.deepEqual([...registered.keys()], ['Ctrl+1'])
+
+  // Rapid Ctrl+1 -> Ctrl+2 -> Ctrl+3 with stale oldShortcut='Ctrl+1' must NOT leak Ctrl+2.
+  const [ok2, ok3] = await Promise.all([
+    shortcut.registerShortcut('Ctrl+1', 'Ctrl+2', 'showWindowShortcut'),
+    shortcut.registerShortcut('Ctrl+1', 'Ctrl+3', 'showWindowShortcut')
+  ])
+  assert.equal(ok2, true)
+  assert.equal(ok3, true)
+  assert.deepEqual([...registered.keys()], ['Ctrl+3'])
 })
 
 test('gistApi.ts serializes getGistUrl and coalesces concurrent uploadRuntimeConfig without duplicate Gists', async () => {
@@ -390,7 +481,7 @@ test('gistApi.ts serializes getGistUrl and coalesces concurrent uploadRuntimeCon
   assert.equal(url, 'https://gist.github.com/u/gist-1')
 })
 
-test('theme.ts serializes concurrent applyTheme calls without leaking CSS keys', async () => {
+test('theme.ts serializes concurrent applyTheme without leaking CSS keys and slow fetchThemes does not block applyTheme', async () => {
   const activeKeys = new Set()
   let seq = 0
   const firstInsertStarted = Promise.withResolvers()
@@ -425,6 +516,26 @@ test('theme.ts serializes concurrent applyTheme calls without leaking CSS keys',
 
   // Only the second theme's CSS key remains active; key-1 was cleanly removed before key-2 was inserted.
   assert.deepEqual([...activeKeys], ['key-2:/* B */'])
+
+  // Slow network download in fetchThemes() must NOT block applyTheme().
+  const fetchStarted = Promise.withResolvers()
+  const releaseFetch = Promise.withResolvers()
+  const themeZip = new AdmZip()
+  themeZip.addFile('c.css', Buffer.from('/* C */\nbody { color: green; }\n'))
+  state.gistAxios = {
+    get: async () => {
+      fetchStarted.resolve()
+      await releaseFetch.promise
+      return { data: themeZip.toBuffer() }
+    }
+  }
+  const fetching = theme.fetchThemes()
+  await fetchStarted.promise
+  // applyTheme completes while fetchThemes network request is still pending!
+  await theme.applyTheme('a.css')
+  assert.deepEqual([...activeKeys], ['key-3:/* A */'])
+  releaseFetch.resolve()
+  await fetching
 
   // Resetting main theme key after window recreate skips stale removeInsertedCSS.
   theme.resetMainThemeKey()

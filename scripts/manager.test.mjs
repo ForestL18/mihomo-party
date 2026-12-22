@@ -51,6 +51,7 @@ const services = `
     state().generated++
     await state().generate?.()
   }
+  export let runtimeRevision = 0
   export const stageProfile=async()=>{
     await state().generate?.()
     return {
@@ -61,13 +62,14 @@ const services = `
       diffWorkDir: false,
       workDir: dataDir(),
       logLevel: 'info',
-      tun: state().controled?.tun
+      tun: state().controled?.tun,
+      baseRevision: runtimeRevision
     }
   }
   export const discardStagedProfile=async()=>{ state().discarded++ }
-  export const withRuntimePublish=async(_staged, op)=>{
+  export const withRuntimePublish=async(staged, op)=>{
     state().published++
-    return await op()
+    return await op(staged)
   }
   export const restoreRuntimeConfig=async()=>{}
   export const getAppConfig=async()=>state().config
@@ -605,7 +607,7 @@ test('quitWithoutCore does not abort an earlier queued restart when light mode i
     flushed.push(name)
   }
   await manager.quitWithoutCore()
-  assert.deepEqual(flushed, ['app', 'controled', 'override', 'profile', 'sysproxy'])
+  assert.deepEqual(flushed, ['app', 'controled', 'override', 'sysproxy', 'profile'])
   assert.equal(state.quits, 1)
 })
 
@@ -884,6 +886,81 @@ test('stopCore skips macOS recoverDNS when no core was ever running and DNS was 
 
   await manager.stopCore()
   assert.deepEqual(commands, [])
+})
+
+test('quitWithoutCore does not AB-BA deadlock when profile commit awaits restartCore during handoff', async (t) => {
+  const state = await fixture(t)
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
+  await manager.startOrResumeCore()
+
+  // Simulate profile.ts commit() holding profilePending while awaiting restartCore() during handoff.
+  const monitorStarted = Promise.withResolvers()
+  let profilePending = Promise.resolve()
+  state.monitor = async () => {
+    monitorStarted.resolve()
+    // Queue a profile commit that calls restartCore() while quitWithoutCore holds exclusive().
+    profilePending = manager.restartCore({ throwOnError: true }).catch((err) => {
+      assert.match(String(err), /shutting down/i)
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  state.flush = async (name) => {
+    if (name === 'profile') await profilePending
+  }
+
+  await manager.quitWithoutCore()
+  await monitorStarted.promise
+  await profilePending
+  assert.equal(state.quits, 1)
+})
+
+test('quitWithoutCore honors shouldAbort when user reopens mainWindow before handoff commits', async (t) => {
+  const state = await fixture(t)
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
+  await manager.startOrResumeCore()
+
+  await manager.quitWithoutCore({ shouldAbort: () => true })
+  assert.equal(state.quits, 0)
+  assert.equal(manager.hasRunningCore(), true)
+})
+
+test('suspendCoreForRestore stops core without permanently setting closing so recovery restart works', async (t) => {
+  await fixture(t)
+  await manager.startOrResumeCore()
+  assert.equal(manager.hasRunningCore(), true)
+
+  await manager.suspendCoreForRestore()
+  assert.equal(manager.hasRunningCore(), false)
+
+  // Recovery after a failed restore must still be able to start the core again.
+  await manager.startOrResumeCore()
+  assert.equal(manager.hasRunningCore(), true)
+})
+
+test('stopCore still recovers macOS DNS when originDNS was persisted from a prior session', async (t) => {
+  const state = await fixture(t)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+
+  state.config.originDNS = '1.1.1.1'
+  const commands = []
+  state.exec = (cmd, cb) => {
+    commands.push(cmd)
+    if (cmd.includes('route -n')) return cb(null, { stdout: 'interface: en0\n' })
+    if (cmd.includes('-listnetworkserviceorder'))
+      return cb(null, { stdout: '(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n' })
+    cb(null, { stdout: '' })
+  }
+
+  await manager.stopCore()
+  assert.equal(
+    commands.some((cmd) => cmd.includes('-setdnsservers') && cmd.includes('1.1.1.1')),
+    true
+  )
+  assert.equal(state.config.originDNS, undefined)
 })
 
 test('external /upgrade on a resumed native-light core stops attached core, cleans orphans, and starts a managed replacement', async (t) => {

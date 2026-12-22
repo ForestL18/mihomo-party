@@ -130,7 +130,9 @@ const GeoData: React.FC = () => {
             size="sm"
             isIconOnly
             variant="light"
+            isDisabled={updating}
             onPress={async () => {
+              if (updating) return
               setUpdating(true)
               try {
                 await mihomoUpgradeGeo()

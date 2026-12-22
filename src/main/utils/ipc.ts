@@ -63,7 +63,7 @@ import {
   restartCore,
   upgradeCore
 } from '../core/manager'
-import { setSysProxyEnabled, triggerSysProxy } from '../sys/sysproxy'
+import { refreshSysProxyIfEnabled, setSysProxyEnabled, triggerSysProxy } from '../sys/sysproxy'
 import { checkUpdate, downloadAndInstallUpdate } from '../resolve/autoUpdater'
 import {
   getFilePath,
@@ -199,6 +199,7 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('startMonitor', (_e, detached) => ipcErrorWrapper(startMonitor)(detached))
   ipcMain.handle('triggerSysProxy', (_e, enable) => ipcErrorWrapper(triggerSysProxy)(enable))
   ipcMain.handle('setSysProxyEnabled', (_e, enable) => ipcErrorWrapper(setSysProxyEnabled)(enable))
+  ipcMain.handle('refreshSysProxyIfEnabled', () => ipcErrorWrapper(refreshSysProxyIfEnabled)())
   ipcMain.handle('manualGrantCorePermition', () => ipcErrorWrapper(manualGrantCorePermition)())
   ipcMain.handle('getFilePath', (_e, ext) => getFilePath(ext))
   ipcMain.handle('readTextFile', (_e, filePath) => ipcErrorWrapper(readTextFile)(filePath))
@@ -282,7 +283,10 @@ export function registerIpcMainHandlers(): void {
     setQuitAction(() => app.relaunch())
     app.quit()
   })
-  ipcMain.handle('quitWithoutCore', ipcErrorWrapper(quitWithoutCore))
+  ipcMain.handle(
+    'quitWithoutCore',
+    ipcErrorWrapper(() => quitWithoutCore())
+  )
   ipcMain.handle('quitApp', () => app.quit())
 
   // Add language change handler

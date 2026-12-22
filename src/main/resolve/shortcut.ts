@@ -7,30 +7,30 @@ import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import { setQuitAction } from '../utils/quit-actions'
 import i18next from '../../shared/i18n'
 
-export async function registerShortcut(
-  oldShortcut: string,
-  newShortcut: string,
-  action: string
-): Promise<boolean> {
-  if (oldShortcut !== '') {
-    globalShortcut.unregister(oldShortcut)
-  }
-  if (newShortcut === '') {
-    return true
-  }
+const registeredShortcuts = new Map<string, string>()
+let shortcutPending = Promise.resolve()
+
+function serializeShortcut<T>(action: () => Promise<T>): Promise<T> {
+  const result = shortcutPending.then(action)
+  shortcutPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
+}
+
+function createShortcutCallback(action: string): () => void | Promise<void> {
   switch (action) {
-    case 'showWindowShortcut': {
-      return globalShortcut.register(newShortcut, () => {
+    case 'showWindowShortcut':
+      return () => {
         triggerMainWindow()
-      })
-    }
-    case 'showFloatingWindowShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'showFloatingWindowShortcut':
+      return async () => {
         await triggerFloatingWindow()
-      })
-    }
-    case 'triggerSysProxyShortcut': {
-      return globalShortcut.register(newShortcut, () => {
+      }
+    case 'triggerSysProxyShortcut':
+      return () => {
         void (async (): Promise<void> => {
           try {
             const enabled = await toggleSysProxy()
@@ -49,20 +49,32 @@ export async function registerShortcut(
             ipcMain.emit('updateTrayMenu')
           }
         })()
-      })
-    }
-    case 'triggerTunShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'triggerTunShortcut':
+      return async () => {
         let nextEnable = false
+        let prevTun: Partial<IMihomoConfig['tun']> | undefined
+        let prevDnsEnable: boolean | undefined
         try {
           await restartCore({
+            throwOnError: true,
             beforeRestart: async () => {
-              const { tun } = await getControledMihomoConfig()
+              const { tun, dns } = await getControledMihomoConfig()
+              prevTun = structuredClone(tun)
+              prevDnsEnable = dns?.enable
               nextEnable = !(tun?.enable ?? false)
               await patchControledMihomoConfig(
                 nextEnable
                   ? { tun: { enable: nextEnable }, dns: { enable: true } }
                   : { tun: { enable: nextEnable } },
+                { skipGenerate: true }
+              )
+            },
+            rollback: async () => {
+              await patchControledMihomoConfig(
+                prevDnsEnable !== undefined
+                  ? { tun: prevTun ?? { enable: false }, dns: { enable: prevDnsEnable } }
+                  : { tun: prevTun ?? { enable: false } },
                 { skipGenerate: true }
               )
             }
@@ -72,17 +84,16 @@ export async function registerShortcut(
               nextEnable ? 'common.notification.tunEnabled' : 'common.notification.tunDisabled'
             )
           }).show()
-          mainWindow?.webContents.send('controledMihomoConfigUpdated')
-          floatingWindow?.webContents.send('controledMihomoConfigUpdated')
         } catch {
           // ignore
         } finally {
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          floatingWindow?.webContents.send('controledMihomoConfigUpdated')
           ipcMain.emit('updateTrayMenu')
         }
-      })
-    }
-    case 'ruleModeShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'ruleModeShortcut':
+      return async () => {
         try {
           await applyCoreConfigPatch({ mode: 'rule' })
           new Notification({
@@ -95,10 +106,9 @@ export async function registerShortcut(
         } finally {
           ipcMain.emit('updateTrayMenu')
         }
-      })
-    }
-    case 'globalModeShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'globalModeShortcut':
+      return async () => {
         try {
           await applyCoreConfigPatch({ mode: 'global' })
           new Notification({
@@ -111,10 +121,9 @@ export async function registerShortcut(
         } finally {
           ipcMain.emit('updateTrayMenu')
         }
-      })
-    }
-    case 'directModeShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'directModeShortcut':
+      return async () => {
         try {
           await applyCoreConfigPatch({ mode: 'direct' })
           new Notification({
@@ -127,21 +136,56 @@ export async function registerShortcut(
         } finally {
           ipcMain.emit('updateTrayMenu')
         }
-      })
-    }
-    case 'quitWithoutCoreShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
+      }
+    case 'quitWithoutCoreShortcut':
+      return async () => {
         await quitWithoutCore()
-      })
-    }
-    case 'restartAppShortcut': {
-      return globalShortcut.register(newShortcut, () => {
+      }
+    case 'restartAppShortcut':
+      return () => {
         setQuitAction(() => app.relaunch())
         app.quit()
-      })
-    }
+      }
+    default:
+      throw new Error('Unknown action')
   }
-  throw new Error('Unknown action')
+}
+
+export function registerShortcut(
+  oldShortcut: string,
+  newShortcut: string,
+  action: string
+): Promise<boolean> {
+  return serializeShortcut(async () => {
+    const callback = createShortcutCallback(action)
+    const current = registeredShortcuts.get(action) || oldShortcut
+    if (newShortcut === '') {
+      if (current) {
+        globalShortcut.unregister(current)
+        registeredShortcuts.delete(action)
+      }
+      if (oldShortcut && oldShortcut !== current) {
+        globalShortcut.unregister(oldShortcut)
+      }
+      return true
+    }
+    if (current === newShortcut && globalShortcut.isRegistered(newShortcut)) {
+      registeredShortcuts.set(action, newShortcut)
+      return true
+    }
+    const ok = globalShortcut.register(newShortcut, callback)
+    if (!ok) {
+      return false
+    }
+    if (current && current !== newShortcut) {
+      globalShortcut.unregister(current)
+    }
+    if (oldShortcut && oldShortcut !== current && oldShortcut !== newShortcut) {
+      globalShortcut.unregister(oldShortcut)
+    }
+    registeredShortcuts.set(action, newShortcut)
+    return true
+  })
 }
 
 export async function initShortcut(): Promise<void> {

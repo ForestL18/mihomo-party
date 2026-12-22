@@ -150,6 +150,7 @@ const ShortcutInput: React.FC<{
   const { t } = useTranslation()
   const { value, action, patchAppConfig } = props
   const [inputValue, setInputValue] = useState(value)
+  const [saving, setSaving] = useState(false)
 
   const parseShortcut = (
     event: KeyboardEvent,
@@ -207,7 +208,11 @@ const ShortcutInput: React.FC<{
           color="primary"
           className="mr-2"
           size="sm"
+          isLoading={saving}
+          isDisabled={saving}
           onPress={async () => {
+            if (saving) return
+            setSaving(true)
             try {
               if (await registerShortcut(value, inputValue, action)) {
                 await patchAppConfig({ [action]: inputValue })
@@ -217,6 +222,8 @@ const ShortcutInput: React.FC<{
               }
             } catch (e) {
               alert(t('common.error.shortcutRegistrationFailedWithError', { error: e }))
+            } finally {
+              setSaving(false)
             }
           }}
         >

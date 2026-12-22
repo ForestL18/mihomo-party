@@ -109,9 +109,6 @@ export async function mihomoGroups(): Promise<IMihomoMixedGroup[]> {
 export async function groupSnapshot(previous?: string): Promise<IGroupSnapshot | undefined> {
   const { mode = 'rule' } = await getControledMihomoConfig()
   if (mode === 'direct') return { revision: 'direct', groups: [] }
-  const instance = await getAxios()
-  const raw = (path: string): Promise<Buffer> =>
-    instance.get<Buffer, Buffer>(path, { responseType: 'arraybuffer' })
   let nodes!: Buffer
   let providers!: Buffer
   let rev = runtimeRevision
@@ -119,6 +116,9 @@ export async function groupSnapshot(previous?: string): Promise<IGroupSnapshot |
   // Retry once if generateProfile/restartCore changed runtime metadata mid-fetch.
   for (let attempt = 0; attempt < 2; attempt++) {
     const beforeRev = runtimeRevision
+    const instance = await getAxios()
+    const raw = (path: string): Promise<Buffer> =>
+      instance.get<Buffer, Buffer>(path, { responseType: 'arraybuffer' })
     ;[nodes, providers] = await Promise.all([raw('/proxies'), raw('/providers/proxies')])
     rev = runtimeRevision
     currentGroups = runtimeGroups

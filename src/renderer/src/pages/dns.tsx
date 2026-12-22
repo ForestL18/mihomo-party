@@ -5,13 +5,13 @@ import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { restartCore } from '@renderer/utils/ipc'
-import React, { Key, ReactNode, useState } from 'react'
+import { patchControledAndRestart } from '@renderer/utils/ipc'
+import React, { Key, ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 const DNS: React.FC = () => {
   const { t } = useTranslation()
-  const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
+  const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
   const { appConfig, patchAppConfig } = useAppConfig()
   const { nameserverPolicy, useNameserverPolicy } = appConfig || {}
   const { dns, hosts } = controledMihomoConfig || {}
@@ -39,6 +39,9 @@ const DNS: React.FC = () => {
     'direct-nameserver': directNameserver = []
   } = dns || {}
   const [changed, setChanged] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const dirtyRef = useRef(false)
+  const editVersionRef = useRef(0)
   const [values, originSetValues] = useState({
     ipv6,
     useHosts,
@@ -60,7 +63,7 @@ const DNS: React.FC = () => {
   })
 
   React.useEffect(() => {
-    if ((controledMihomoConfig || appConfig) && !changed) {
+    if ((controledMihomoConfig || appConfig) && !dirtyRef.current && !saving) {
       originSetValues({
         ipv6,
         useHosts,
@@ -81,9 +84,11 @@ const DNS: React.FC = () => {
         hosts: Object.entries(hosts || {}).map(([domain, value]) => ({ domain, value }))
       })
     }
-  }, [controledMihomoConfig, appConfig, changed])
+  }, [controledMihomoConfig, appConfig, saving])
 
   const setValues = (v: typeof values): void => {
+    editVersionRef.current++
+    dirtyRef.current = true
     originSetValues(v)
     setChanged(true)
   }
@@ -141,24 +146,32 @@ const DNS: React.FC = () => {
   }
 
   const onSave = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    await patchAppConfig({
-      nameserverPolicy: Object.fromEntries(
-        values.nameserverPolicy.map(({ domain, value }) => [domain, value])
-      ),
-      useNameserverPolicy: values.useNameserverPolicy
-    })
+    if (saving) return
+    const savedVersion = editVersionRef.current
+    setSaving(true)
     try {
-      setChanged(false)
-      await patchControledMihomoConfig(patch)
-      await restartCore()
+      await patchAppConfig({
+        nameserverPolicy: Object.fromEntries(
+          values.nameserverPolicy.map(({ domain, value }) => [domain, value])
+        ),
+        useNameserverPolicy: values.useNameserverPolicy
+      })
+      await patchControledAndRestart(patch)
+      await mutateControledMihomoConfig()
+      if (editVersionRef.current === savedVersion) {
+        dirtyRef.current = false
+        setChanged(false)
+      }
     } catch (e) {
       alert(e)
+    } finally {
+      setSaving(false)
     }
   }
 
   return (
     <BasePage
-      keepWindow={changed}
+      keepWindow={changed || saving}
       title={t('dns.title')}
       header={
         changed && (
@@ -166,6 +179,8 @@ const DNS: React.FC = () => {
             size="sm"
             className="app-nodrag"
             color="primary"
+            isLoading={saving}
+            isDisabled={saving}
             onPress={() => {
               const dnsConfig = {
                 ipv6: values.ipv6,

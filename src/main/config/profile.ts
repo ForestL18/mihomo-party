@@ -62,6 +62,16 @@ export function resetProfileConfigCache(): Promise<void> {
   })
 }
 
+export function withProfileConfigLock<T>(action: () => Promise<T>): Promise<T> {
+  return commit(async () => {
+    try {
+      return await action()
+    } finally {
+      profileConfig = undefined
+    }
+  })
+}
+
 async function saveConfig(config: IProfileConfig): Promise<void> {
   await writeAtomic(profileConfigPath(), yaml.stringify(config))
   profileConfig = config

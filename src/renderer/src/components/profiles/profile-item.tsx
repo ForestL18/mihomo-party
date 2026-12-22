@@ -26,7 +26,7 @@ import { useTranslation } from 'react-i18next'
 interface Props {
   info: IProfileItem
   isCurrent: boolean
-  addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
+  addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean>
   updateProfileItem: (item: IProfileItem) => Promise<void>
   removeProfileItem: (id: string) => Promise<void>
   mutateProfileConfig: () => void
@@ -145,13 +145,14 @@ const ProfileItem: React.FC<Props> = (props) => {
 
   useEffect(() => {
     if (isDragging) {
-      setTimeout(() => {
-        setDisableSelect(true)
-      }, 200)
-    } else {
-      setTimeout(() => {
-        setDisableSelect(false)
-      }, 200)
+      setDisableSelect(true)
+      return
+    }
+    const timer = setTimeout(() => {
+      setDisableSelect(false)
+    }, 200)
+    return (): void => {
+      clearTimeout(timer)
     }
   }, [isDragging])
 
@@ -178,16 +179,16 @@ const ProfileItem: React.FC<Props> = (props) => {
         fullWidth
         isPressable
         onPress={() => {
-          if (disableSelect) return
+          if (disableSelect || selecting) return
           if (isCurrent) {
             setOpenFileEditor(true)
           } else {
-          setSelecting(true)
-          onPress().finally(() => {
-            setSelecting(false)
-          })
-        }
-      }}
+            setSelecting(true)
+            onPress().finally(() => {
+              setSelecting(false)
+            })
+          }
+        }}
         className={`${isCurrent ? 'bg-primary' : ''} ${selecting ? 'blur-sm' : ''}`}
       >
         <div ref={setNodeRef} {...attributes} {...listeners} className="w-full h-full">
@@ -260,7 +261,9 @@ const ProfileItem: React.FC<Props> = (props) => {
                       await patchAppConfig({ profileDisplayDate: 'update' })
                     }}
                   >
-                    {extra.expire ? dayjs.unix(extra.expire).format('YYYY-MM-DD') : t('profiles.neverExpire')}
+                    {extra.expire
+                      ? dayjs.unix(extra.expire).format('YYYY-MM-DD')
+                      : t('profiles.neverExpire')}
                   </Button>
                 ) : (
                   <Button
@@ -287,7 +290,7 @@ const ProfileItem: React.FC<Props> = (props) => {
                   variant="bordered"
                   className={`${isCurrent ? 'text-primary-foreground border-primary-foreground' : 'border-primary text-primary'}`}
                 >
-                    {t('profiles.remote')}
+                  {t('profiles.remote')}
                 </Chip>
                 <small>{dayjs(info.updated).fromNow()}</small>
               </div>
@@ -301,14 +304,14 @@ const ProfileItem: React.FC<Props> = (props) => {
                   variant="bordered"
                   className={`${isCurrent ? 'text-primary-foreground border-primary-foreground' : 'border-primary text-primary'}`}
                 >
-                    {t('profiles.local')}
+                  {t('profiles.local')}
                 </Chip>
               </div>
             )}
             {extra && (
               <Progress
                 className="w-full"
-                  aria-label={t('profiles.trafficUsage')}
+                aria-label={t('profiles.trafficUsage')}
                 classNames={{
                   indicator: isCurrent ? 'bg-primary-foreground' : 'bg-foreground'
                 }}

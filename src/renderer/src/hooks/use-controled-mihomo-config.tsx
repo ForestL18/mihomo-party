@@ -4,7 +4,7 @@ import { getControledMihomoConfig, patchControledMihomoConfig as patch } from '@
 
 interface ControledMihomoConfigContextType {
   controledMihomoConfig: Partial<IMihomoConfig> | undefined
-  mutateControledMihomoConfig: () => void
+  mutateControledMihomoConfig: () => Promise<Partial<IMihomoConfig> | undefined>
   patchControledMihomoConfig: (value: Partial<IMihomoConfig>) => Promise<void>
 }
 
@@ -24,7 +24,7 @@ export const ControledMihomoConfigProvider: React.FC<{ children: ReactNode }> = 
     } catch (e) {
       alert(e)
     } finally {
-      mutateControledMihomoConfig()
+      await mutateControledMihomoConfig()
     }
   }
 

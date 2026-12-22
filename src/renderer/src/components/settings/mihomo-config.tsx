@@ -3,7 +3,7 @@ import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input, Select, SelectItem, Switch } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { getGistUrl, patchControledMihomoConfig, restartCore } from '@renderer/utils/ipc'
+import { getGistUrl, patchControledAndRestart, restartCore } from '@renderer/utils/ipc'
 import { MdDeleteForever } from 'react-icons/md'
 import { BiCopy } from 'react-icons/bi'
 import { platform } from '@renderer/utils/init'
@@ -29,37 +29,87 @@ const MihomoConfig: React.FC = () => {
   const [url, setUrl] = useState(delayTestUrl)
   const [pauseSSIDInput, setPauseSSIDInput] = useState(pauseSSID)
   const [ua, setUa] = useState(userAgent)
+  const [concurrencyInput, setConcurrencyInput] = useState(delayTestConcurrency?.toString() ?? '')
+  const [timeoutInput, setTimeoutInput] = useState(delayTestTimeout?.toString() ?? '')
+  const [tokenInput, setTokenInput] = useState(githubToken)
+  const initializedInputsRef = useRef(false)
+  useEffect(() => {
+    if (appConfig && !initializedInputsRef.current) {
+      initializedInputsRef.current = true
+      setConcurrencyInput(delayTestConcurrency?.toString() ?? '')
+      setTimeoutInput(delayTestTimeout?.toString() ?? '')
+      setTokenInput(githubToken)
+    }
+  }, [appConfig, delayTestConcurrency, delayTestTimeout, githubToken])
   const urlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const uaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const urlPendingRef = useRef<string | undefined>(undefined)
+  const uaPendingRef = useRef<string | undefined>(undefined)
+  const urlSavingRef = useRef(false)
+  const uaSavingRef = useRef(false)
+  const patchAppConfigRef = useRef(patchAppConfig)
+  patchAppConfigRef.current = patchAppConfig
 
   useEffect(() => {
-    if (!urlTimerRef.current && delayTestUrl !== undefined) setUrl(delayTestUrl)
+    if (!urlTimerRef.current && !urlSavingRef.current && delayTestUrl !== undefined) {
+      setUrl(delayTestUrl)
+    }
   }, [delayTestUrl])
 
   useEffect(() => {
-    if (!uaTimerRef.current && userAgent !== undefined) setUa(userAgent)
+    if (!uaTimerRef.current && !uaSavingRef.current && userAgent !== undefined) {
+      setUa(userAgent)
+    }
   }, [userAgent])
 
   useEffect(() => {
     return (): void => {
-      if (urlTimerRef.current) clearTimeout(urlTimerRef.current)
-      if (uaTimerRef.current) clearTimeout(uaTimerRef.current)
+      if (urlTimerRef.current) {
+        clearTimeout(urlTimerRef.current)
+        urlTimerRef.current = null
+        if (urlPendingRef.current !== undefined) {
+          void patchAppConfigRef.current({ delayTestUrl: urlPendingRef.current })
+          urlPendingRef.current = undefined
+        }
+      }
+      if (uaTimerRef.current) {
+        clearTimeout(uaTimerRef.current)
+        uaTimerRef.current = null
+        if (uaPendingRef.current !== undefined) {
+          void patchAppConfigRef.current({ userAgent: uaPendingRef.current })
+          uaPendingRef.current = undefined
+        }
+      }
     }
   }, [])
 
   const setUrlDebounce = (v: string): void => {
+    urlPendingRef.current = v
     if (urlTimerRef.current) clearTimeout(urlTimerRef.current)
     urlTimerRef.current = setTimeout(() => {
       urlTimerRef.current = null
-      void patchAppConfig({ delayTestUrl: v })
+      const pending = urlPendingRef.current
+      urlPendingRef.current = undefined
+      if (pending === undefined) return
+      urlSavingRef.current = true
+      void patchAppConfigRef.current({ delayTestUrl: pending }).finally(() => {
+        urlSavingRef.current = false
+      })
     }, 500)
   }
 
   const setUaDebounce = (v: string): void => {
+    uaPendingRef.current = v
     if (uaTimerRef.current) clearTimeout(uaTimerRef.current)
     uaTimerRef.current = setTimeout(() => {
       uaTimerRef.current = null
-      void patchAppConfig({ userAgent: v })
+      const pending = uaPendingRef.current
+      uaPendingRef.current = undefined
+      if (pending === undefined) return
+      uaSavingRef.current = true
+      void patchAppConfigRef.current({ userAgent: pending }).finally(() => {
+        uaSavingRef.current = false
+      })
     }, 500)
   }
   return (
@@ -112,10 +162,12 @@ const MihomoConfig: React.FC = () => {
           type="number"
           size="sm"
           className="w-[60%]"
-          value={delayTestConcurrency?.toString()}
+          value={concurrencyInput}
           placeholder={t('mihomo.delayTest.concurrencyPlaceholder')}
           onValueChange={(v) => {
-            patchAppConfig({ delayTestConcurrency: parseInt(v) })
+            setConcurrencyInput(v)
+            const parsed = parseInt(v)
+            if (!Number.isNaN(parsed)) void patchAppConfig({ delayTestConcurrency: parsed })
           }}
         />
       </SettingItem>
@@ -124,10 +176,12 @@ const MihomoConfig: React.FC = () => {
           type="number"
           size="sm"
           className="w-[60%]"
-          value={delayTestTimeout?.toString()}
+          value={timeoutInput}
           placeholder={t('mihomo.delayTest.timeoutPlaceholder')}
           onValueChange={(v) => {
-            patchAppConfig({ delayTestTimeout: parseInt(v) })
+            setTimeoutInput(v)
+            const parsed = parseInt(v)
+            if (!Number.isNaN(parsed)) void patchAppConfig({ delayTestTimeout: parsed })
           }}
         />
       </SettingItem>
@@ -141,6 +195,9 @@ const MihomoConfig: React.FC = () => {
             variant="light"
             onPress={async () => {
               try {
+                if (tokenInput !== githubToken) {
+                  await patchAppConfig({ githubToken: tokenInput })
+                }
                 const url = await getGistUrl()
                 if (url !== '') {
                   await navigator.clipboard.writeText(`${url}/raw/mihomo-party.yaml`)
@@ -159,10 +216,11 @@ const MihomoConfig: React.FC = () => {
           type="password"
           size="sm"
           className="w-[60%]"
-          value={githubToken}
+          value={tokenInput}
           placeholder={t('mihomo.gist.token')}
           onValueChange={(v) => {
-            patchAppConfig({ githubToken: v })
+            setTokenInput(v)
+            void patchAppConfig({ githubToken: v })
           }}
         />
       </SettingItem>
@@ -238,8 +296,7 @@ const MihomoConfig: React.FC = () => {
           onValueChange={async (v) => {
             try {
               await patchAppConfig({ controlDns: v })
-              await patchControledMihomoConfig({})
-              await restartCore()
+              await patchControledAndRestart({})
             } catch (e) {
               alert(e)
             }
@@ -253,8 +310,7 @@ const MihomoConfig: React.FC = () => {
           onValueChange={async (v) => {
             try {
               await patchAppConfig({ controlSniff: v })
-              await patchControledMihomoConfig({})
-              await restartCore()
+              await patchControledAndRestart({})
             } catch (e) {
               alert(e)
             }

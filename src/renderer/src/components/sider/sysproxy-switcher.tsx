@@ -33,7 +33,10 @@ const SysproxySwitcher: React.FC<Props> = (props) => {
     id: 'sysproxy'
   })
   const transform = tf ? { x: tf.x, y: tf.y, scaleX: 1, scaleY: 1 } : null
+  const [toggling, setToggling] = React.useState(false)
   const onChange = async (enable: boolean): Promise<void> => {
+    if (toggling) return
+    setToggling(true)
     try {
       await setSysProxyEnabled(enable)
       window.electron.ipcRenderer.send('updateFloatingWindow')
@@ -41,7 +44,8 @@ const SysproxySwitcher: React.FC<Props> = (props) => {
     } catch (e) {
       alert(e)
     } finally {
-      mutateAppConfig()
+      await mutateAppConfig()
+      setToggling(false)
     }
   }
 
@@ -97,6 +101,7 @@ const SysproxySwitcher: React.FC<Props> = (props) => {
             <BorderSwitch
               isShowBorder={match && enable}
               isSelected={enable ?? false}
+              isDisabled={toggling}
               onValueChange={onChange}
             />
           </div>

@@ -101,27 +101,41 @@ export async function discardStagedProfile(staged: StagedProfile): Promise<void>
 // newly spawned core reads work/config.yaml and reaches readiness.
 export function withRuntimePublish<T>(
   staged: StagedProfile,
-  operation: () => Promise<T>
+  operation: (effective: StagedProfile) => Promise<T>,
+  validate?: (candidatePath: string) => Promise<void>
 ): Promise<T> {
   return serializeGenerate(async () => {
-    let profileToPublish = staged.profile
-    let targetToPublish = staged.target
+    let effective = staged
+    let tempToPublish = staged.temp
     try {
       // If a config patch called generateProfile() while checkProfile()/stopCurrent()
-      // ran, refresh the staged file so newer settings are not reverted on publish.
+      // ran, rebuild in target's directory and re-validate before publishing.
       if (runtimeRevision !== staged.baseRevision) {
         const fresh = await buildProfile()
-        profileToPublish = fresh.profile
-        targetToPublish = fresh.target
-        await writeFile(staged.temp, yaml.stringify(fresh.profile))
+        const freshTemp = fresh.target + '.' + randomUUID()
+        try {
+          await writeFile(freshTemp, yaml.stringify(fresh.profile))
+          if (validate) {
+            await validate(freshTemp)
+          }
+        } catch (error) {
+          await rm(freshTemp, { force: true }).catch(() => {})
+          throw error
+        }
+        await rm(staged.temp, { force: true }).catch(() => {})
+        tempToPublish = freshTemp
+        effective = { ...fresh, temp: freshTemp, baseRevision: runtimeRevision }
       }
-      await rename(staged.temp, targetToPublish)
+      await rename(tempToPublish, effective.target)
     } catch (error) {
-      await rm(staged.temp, { force: true }).catch(() => {})
+      await rm(tempToPublish, { force: true }).catch(() => {})
+      if (tempToPublish !== staged.temp) {
+        await rm(staged.temp, { force: true }).catch(() => {})
+      }
       throw error
     }
-    rememberProfile(profileToPublish, targetToPublish)
-    return await operation()
+    rememberProfile(effective.profile, effective.target)
+    return await operation(effective)
   })
 }
 

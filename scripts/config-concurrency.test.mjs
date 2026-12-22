@@ -132,14 +132,17 @@ test('concurrent patchAppConfig and patchControledMihomoConfig preserve every fi
 
 test('addOverrideItem awaits local file write and preserves concurrent additions during slow remote download', async () => {
   await override.addOverrideItem({
-    id: 'local1',
     name: 'Local 1',
     type: 'local',
     ext: 'yaml',
     file: 'rules:\n  - DOMAIN,example.com,DIRECT\n'
   })
+  const firstLocal = (await override.getOverrideConfig(true)).items.find(
+    (i) => i.name === 'Local 1'
+  )
+  assert.ok(firstLocal)
   // Immediately readable because setOverride/writeAtomic was awaited.
-  assert.match(await override.getOverride('local1', 'yaml'), /example\.com/)
+  assert.match(await override.getOverride(firstLocal.id, 'yaml'), /example\.com/)
 
   const started = Promise.withResolvers()
   const release = Promise.withResolvers()
@@ -149,7 +152,6 @@ test('addOverrideItem awaits local file write and preserves concurrent additions
   }
 
   const remoteAdd = override.addOverrideItem({
-    id: 'remote1',
     name: 'Remote 1',
     type: 'remote',
     ext: 'yaml',
@@ -159,7 +161,6 @@ test('addOverrideItem awaits local file write and preserves concurrent additions
 
   // Add another override while the remote download is in flight.
   await override.addOverrideItem({
-    id: 'local2',
     name: 'Local 2',
     type: 'local',
     ext: 'yaml',
@@ -170,10 +171,12 @@ test('addOverrideItem awaits local file write and preserves concurrent additions
 
   const cfg = await override.getOverrideConfig(true)
   assert.deepEqual(
-    cfg.items.map((i) => i.id),
-    ['local1', 'local2', 'remote1']
+    cfg.items.map((i) => i.name),
+    ['Local 1', 'Local 2', 'Remote 1']
   )
-  assert.equal(await override.getOverride('remote1', 'yaml'), 'mode: direct\n')
+  const remoteItem = cfg.items.find((i) => i.name === 'Remote 1')
+  assert.ok(remoteItem)
+  assert.equal(await override.getOverride(remoteItem.id, 'yaml'), 'mode: direct\n')
 })
 
 test('stageProfile keeps live work config and runtimeGroups intact on failure, and withRuntimePublish blocks concurrent generateProfile', async () => {
@@ -261,6 +264,25 @@ test('forced get*Config(true) serializes with patches and reset*ConfigCache relo
   await controled.resetControledMihomoConfigCache()
   assert.equal((await appConfig.getAppConfig()).language, 'zh-CN')
   assert.equal((await controled.getControledMihomoConfig()).mode, 'direct')
+
+  // withAppConfigLock holds the write queue across disk replacement + cache invalidation.
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const restoreLock = appConfig.withAppConfigLock(async () => {
+    entered.resolve()
+    await release.promise
+    await writeFile(
+      join(dir, 'config.yaml'),
+      yaml.stringify({ language: 'en-US', core: 'mihomo', restored: true })
+    )
+  })
+  await entered.promise
+  const concurrentPatch = appConfig.patchAppConfig({ autoSetDNS: false })
+  release.resolve()
+  await Promise.all([restoreLock, concurrentPatch])
+  const finalApp = yaml.parse(await readFile(join(dir, 'config.yaml'), 'utf8'))
+  assert.equal(finalApp.restored, true)
+  assert.equal(finalApp.autoSetDNS, false)
 })
 
 test('override.ts guards reorderOverrides, refresh resurrection, stale edits, ENOENT reads, and deleted-ID writes', async () => {
@@ -268,6 +290,18 @@ test('override.ts guards reorderOverrides, refresh resurrection, stale edits, EN
   assert.equal(await override.getOverride('nonexistent-ov', 'yaml'), '')
   // Writing to a deleted/nonexistent override ID rejects.
   await assert.rejects(override.setOverride('nonexistent-ov', 'yaml', 'rules: []'), /not found/)
+  // Passing a deleted/unknown ID to addOverrideItem must NOT resurrect it.
+  await override.addOverrideItem({
+    id: 'deleted-id-never-existed',
+    name: 'Ghost',
+    type: 'local',
+    ext: 'yaml',
+    file: 'rules: []'
+  })
+  assert.equal(
+    (await override.getOverrideConfig(true)).items.some((i) => i.id === 'deleted-id-never-existed'),
+    false
+  )
 
   // Add two items without explicit IDs concurrently -> collision-proof unique IDs.
   await Promise.all([
@@ -297,39 +331,73 @@ test('override.ts guards reorderOverrides, refresh resurrection, stale edits, EN
     started.resolve()
     return release.promise
   }
-  const existing = (await override.getOverrideConfig(true)).items.find((i) => i.id === 'remote1')
+  const existing = (await override.getOverrideConfig(true)).items.find((i) => i.name === 'Remote 1')
   assert.ok(existing)
   const refresh = override.addOverrideItem({ ...existing })
   await started.promise
-  await override.removeOverrideItem('remote1')
+  await override.removeOverrideItem(existing.id)
   release.resolve({ data: 'mode: rule\n' })
   await refresh
   assert.equal(
-    (await override.getOverrideConfig(true)).items.some((i) => i.id === 'remote1'),
+    (await override.getOverrideConfig(true)).items.some((i) => i.id === existing.id),
     false
   )
 })
 
-test('withRuntimePublish rebuilds staged profile if generateProfile updated runtimeRevision in between', async () => {
+test('withRuntimePublish rebuilds, re-validates, and passes effective StagedProfile when runtimeRevision drifts', async () => {
   globalThis.configTestProfile.config.current = 'p1'
   await factory.generateProfile()
   // Stage p1 first, then simulate an intervening config change + generateProfile to p2.
   const staleStaged = await factory.stageProfile()
   globalThis.configTestProfile.config.current = 'p2'
+  await controled.patchControledMihomoConfig({ 'log-level': 'debug' }, { skipGenerate: true })
   await factory.generateProfile()
   assert.deepEqual(
     factory.runtimeGroups.map((g) => g.name),
     ['ProxyB']
   )
 
-  // Publishing the stale staged profile must detect baseRevision drift and rebuild p2 instead of reverting to p1.
-  await factory.withRuntimePublish(staleStaged, async () => {
-    const live = yaml.parse(await readFile(join(dir, 'work-config.yaml'), 'utf8'))
-    assert.deepEqual(
-      live['proxy-groups'].map((g) => g.name),
-      ['ProxyB']
-    )
-  })
+  // If validate rejects the rebuilt config, nothing is published and operation never runs.
+  let opRan = false
+  await assert.rejects(
+    factory.withRuntimePublish(
+      staleStaged,
+      async () => {
+        opRan = true
+      },
+      async () => {
+        throw new Error('rebuilt config invalid')
+      }
+    ),
+    /rebuilt config invalid/
+  )
+  assert.equal(opRan, false)
+
+  // With passing validation, rebuilt profile is validated and effective StagedProfile is passed to op.
+  globalThis.configTestProfile.config.current = 'p1'
+  await factory.generateProfile()
+  const staleStaged2 = await factory.stageProfile()
+  globalThis.configTestProfile.config.current = 'p2'
+  await factory.generateProfile()
+
+  let validatedPath = ''
+  let effectiveLogLevel
+  await factory.withRuntimePublish(
+    staleStaged2,
+    async (effective) => {
+      effectiveLogLevel = effective.logLevel
+      const live = yaml.parse(await readFile(join(dir, 'work-config.yaml'), 'utf8'))
+      assert.deepEqual(
+        live['proxy-groups'].map((g) => g.name),
+        ['ProxyB']
+      )
+    },
+    async (candidatePath) => {
+      validatedPath = candidatePath
+    }
+  )
+  assert.ok(validatedPath.length > 0)
+  assert.equal(effectiveLogLevel, 'debug')
   assert.deepEqual(
     factory.runtimeGroups.map((g) => g.name),
     ['ProxyB']

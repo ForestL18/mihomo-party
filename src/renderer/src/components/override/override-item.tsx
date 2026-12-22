@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 interface Props {
   info: IOverrideItem
-  addOverrideItem: (item: Partial<IOverrideItem>) => Promise<void>
+  addOverrideItem: (item: Partial<IOverrideItem>) => Promise<boolean>
   updateOverrideItem: (item: IOverrideItem) => Promise<void>
   removeOverrideItem: (id: string) => Promise<void>
   mutateOverrideConfig: () => void
@@ -125,13 +125,14 @@ const OverrideItem: React.FC<Props> = (props) => {
 
   useEffect(() => {
     if (isDragging) {
-      setTimeout(() => {
-        setDisableOpen(true)
-      }, 200)
-    } else {
-      setTimeout(() => {
-        setDisableOpen(false)
-      }, 200)
+      setDisableOpen(true)
+      return
+    }
+    const timer = setTimeout(() => {
+      setDisableOpen(false)
+    }, 200)
+    return (): void => {
+      clearTimeout(timer)
     }
   }, [isDragging])
 
@@ -190,8 +191,10 @@ const OverrideItem: React.FC<Props> = (props) => {
                       if (updating) return
                       setUpdating(true)
                       try {
-                        await addOverrideItem(info)
-                        await restartCore()
+                        const ok = await addOverrideItem(info)
+                        if (ok) {
+                          await restartCore()
+                        }
                       } catch (e) {
                         alert(e)
                       } finally {

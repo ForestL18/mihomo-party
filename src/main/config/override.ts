@@ -122,6 +122,7 @@ async function prepareOverride(
 
 export async function addOverrideItem(item: Partial<IOverrideItem>): Promise<void> {
   const original = item.id ? await getOverrideItem(item.id) : undefined
+  if (item.id && !original) return
   const { newItem, content } = await prepareOverride(original ?? item)
   await commitOverride(async () => {
     const config = await readOverrideConfig()
@@ -178,5 +179,15 @@ export function flushOverrideConfig(): Promise<void> {
 export function resetOverrideConfigCache(): Promise<void> {
   return commitOverride(async () => {
     overrideConfig = undefined
+  })
+}
+
+export function withOverrideConfigLock<T>(action: () => Promise<T>): Promise<T> {
+  return commitOverride(async () => {
+    try {
+      return await action()
+    } finally {
+      overrideConfig = undefined
+    }
   })
 }

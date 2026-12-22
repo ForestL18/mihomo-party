@@ -33,6 +33,7 @@ import {
   discardStagedProfile,
   generateProfile,
   restoreRuntimeConfig,
+  runtimeRevision,
   stageProfile,
   withRuntimePublish
 } from './factory'
@@ -237,13 +238,19 @@ async function startCore(detached = false): Promise<void> {
     safePaths = ''
   } = await getAppConfig()
   const corePath = mihomoCorePath(core)
-  const staged = await stageProfile()
+  let staged = await stageProfile()
   let published = false
   let reserved = false
   const independent = !detached && !!nativeLightMode && hasNativeHelper()
   try {
     checkNotClosing()
     await checkProfile(staged.temp, corePath, skipSafePathCheck, safePaths)
+    if (runtimeRevision !== staged.baseRevision) {
+      await discardStagedProfile(staged)
+      staged = await stageProfile()
+      checkNotClosing()
+      await checkProfile(staged.temp, corePath, skipSafePathCheck, safePaths)
+    }
     checkNotClosing()
     await stopCurrent()
     checkNotClosing()
@@ -283,9 +290,11 @@ async function startCore(detached = false): Promise<void> {
         throw error
       }
     }
+    let dnsApplied = false
     if (staged.tun?.enable && autoSetDNS) {
       try {
         await setPublicDNS()
+        dnsApplied = true
       } catch (error) {
         log(`set dns failed, ${error}`)
       }
@@ -309,69 +318,84 @@ async function startCore(detached = false): Promise<void> {
       reserved = true
     }
     let proc!: ChildProcess
+    let effectiveLogLevel: IMihomoConfig['log-level'] = staged.logLevel ?? 'info'
     try {
-      await withRuntimePublish(staged, async () => {
-        published = true
-        let fd: number | undefined
-        if (independent) {
+      await withRuntimePublish(
+        staged,
+        async (effective) => {
+          const active = effective ?? staged
+          effectiveLogLevel = active.logLevel ?? 'info'
+          published = true
+          if (active.tun?.enable && autoSetDNS && !dnsApplied) {
+            try {
+              await setPublicDNS()
+              dnsApplied = true
+            } catch (error) {
+              log(`set dns failed, ${error}`)
+            }
+          }
+          let fd: number | undefined
+          if (independent) {
+            try {
+              fd = openSync(logPath(), 'a')
+            } catch {
+              // Never fall back to a parent-owned pipe for a long-lived child.
+            }
+          }
           try {
-            fd = openSync(logPath(), 'a')
-          } catch {
-            // Never fall back to a parent-owned pipe for a long-lived child.
+            // Shutdown can arrive during any of the asynchronous checks above.
+            // No await between this check and spawn. Undo a reservation on cancellation.
+            checkNotClosing()
+            lastCoreContext = {
+              endpoint: mihomoIpcPath,
+              workDir: active.workDir,
+              startedAt: Date.now()
+            }
+            proc = spawn(corePath, ['-d', active.workDir, ctlParam, mihomoIpcPath], {
+              detached: detached || independent,
+              windowsHide: true,
+              stdio:
+                fd !== undefined
+                  ? ['ignore', fd, fd]
+                  : detached || independent
+                    ? 'ignore'
+                    : undefined,
+              env
+            })
+          } finally {
+            if (fd !== undefined) closeSync(fd)
           }
-        }
-        try {
-          // Shutdown can arrive during any of the asynchronous checks above.
-          // No await between this check and spawn. Undo a reservation on cancellation.
+          child = proc
+          proc.on('error', (error) => log(error.message))
+          pipeToLog(proc.stdout, logPath())
+          pipeToLog(proc.stderr, logPath())
+          const ready = waitForController(proc, () => api.get('/version', { timeout: 500 }))
+          if (controllerId && proc.pid) {
+            // Wait for both operations before cleanup, including a late disk write.
+            const [record, probe] = await Promise.allSettled([
+              recordIndependentCore(proc.pid, controllerId),
+              ready
+            ])
+            if (record.status === 'rejected') throw record.reason
+            owner = record.value
+            if (probe.status === 'rejected') throw probe.reason
+          } else {
+            await ready
+          }
+          if (!running(proc)) throw new Error('Mihomo exited during startup')
           checkNotClosing()
-          lastCoreContext = {
-            endpoint: mihomoIpcPath,
-            workDir: staged.workDir,
-            startedAt: Date.now()
+          if (process.platform === 'win32') {
+            os.setPriority(proc.pid!, os.constants.priority[mihomoCpuPriority])
           }
-          proc = spawn(corePath, ['-d', staged.workDir, ctlParam, mihomoIpcPath], {
-            detached: detached || independent,
-            windowsHide: true,
-            stdio:
-              fd !== undefined
-                ? ['ignore', fd, fd]
-                : detached || independent
-                  ? 'ignore'
-                  : undefined,
-            env
-          })
-        } finally {
-          if (fd !== undefined) closeSync(fd)
-        }
-        child = proc
-        proc.on('error', (error) => log(error.message))
-        pipeToLog(proc.stdout, logPath())
-        pipeToLog(proc.stderr, logPath())
-        const ready = waitForController(proc, () => api.get('/version', { timeout: 500 }))
-        if (controllerId && proc.pid) {
-          // Wait for both operations before cleanup, including a late disk write.
-          const [record, probe] = await Promise.allSettled([
-            recordIndependentCore(proc.pid, controllerId),
-            ready
-          ])
-          if (record.status === 'rejected') throw record.reason
-          owner = record.value
-          if (probe.status === 'rejected') throw probe.reason
-        } else {
-          await ready
-        }
-        if (!running(proc)) throw new Error('Mihomo exited during startup')
-        checkNotClosing()
-        if (process.platform === 'win32') {
-          os.setPriority(proc.pid!, os.constants.priority[mihomoCpuPriority])
-        }
-        if (detached) {
-          await saveProcessRecord(pidFile, proc.pid!, corePath)
-          detachedRecord = pidFile
-          if (!running(proc)) throw new Error('Detached Mihomo exited during startup')
-          proc.unref()
-        }
-      })
+          if (detached) {
+            await saveProcessRecord(pidFile, proc.pid!, corePath)
+            detachedRecord = pidFile
+            if (!running(proc)) throw new Error('Detached Mihomo exited during startup')
+            proc.unref()
+          }
+        },
+        (candidatePath) => checkProfile(candidatePath, corePath, skipSafePathCheck, safePaths)
+      )
       if (detached) {
         coreGeneration++
         return
@@ -383,7 +407,7 @@ async function startCore(detached = false): Promise<void> {
         if (stoppingChildren.has(proc)) return
         recoverIfCurrent(() => child === proc)
       })
-      setStreamCore(staged.logLevel ?? 'info')
+      setStreamCore(effectiveLogLevel)
       mainWindow?.webContents.send('groupsUpdated')
       mainWindow?.webContents.send('rulesUpdated')
       mainWindow?.webContents.send('coreUpdated')
@@ -461,13 +485,19 @@ async function stopCurrent(reclaimOrphans = false): Promise<void> {
     await rm(detachedRecord, { force: true })
     detachedRecord = undefined
   }
-  if (previousPid !== undefined || dnsIntent === 'public') {
+  const { originDNS } = await getAppConfig().catch(() => ({ originDNS: undefined }))
+  if (previousPid !== undefined || dnsIntent === 'public' || Boolean(originDNS)) {
     try {
       await recoverDNS()
     } catch (error) {
       log(`recover dns failed, ${error}`)
     }
   }
+}
+
+export async function suspendCoreForRestore(): Promise<void> {
+  upgradeAbort?.abort(new Error('Core is restoring backup'))
+  await exclusive(() => stopCurrent())
 }
 
 export async function stopCore(): Promise<void> {
@@ -613,14 +643,16 @@ export function patchControledAndRestart(patch: Partial<IMihomoConfig>): Promise
   })
 }
 
-export async function quitWithoutCore(): Promise<void> {
+export async function quitWithoutCore(options?: { shouldAbort?: () => boolean }): Promise<void> {
   if (handoffQueued || handingOff || closing) return
   handoffQueued = true
   try {
-    await exclusive(async () => {
+    const shouldExit = await exclusive(async () => {
       checkNotClosing()
+      if (options?.shouldAbort?.()) return false
       const config = await getAppConfig()
       checkNotClosing()
+      if (options?.shouldAbort?.()) return false
       if (needsBackgroundServices(config)) {
         throw new Error(i18next.t('settings.lightDependencies'))
       }
@@ -646,22 +678,31 @@ export async function quitWithoutCore(): Promise<void> {
       if (closing) {
         await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
         handingOff = false
-        return
+        return false
       }
       await Promise.allSettled([
         flushAppConfig(),
         flushControledMihomoConfig(),
         flushOverrideConfig(),
-        flushProfileConfig(),
         flushSysProxy()
       ])
       if (closing) {
         await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
         handingOff = false
-        return
+        return false
       }
-      app.exit()
+      return true
     })
+    if (!shouldExit) return
+    // Flush profile writes AFTER releasing exclusive() so any profile.commit()
+    // queued on restartCore() immediately fails fast on handingOff instead of AB-BA deadlocking.
+    await flushProfileConfig().catch(() => {})
+    if (closing) {
+      await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
+      handingOff = false
+      return
+    }
+    app.exit()
   } catch (error) {
     handingOff = false
     if (!closing) dialog.showErrorBox('Mihomo Party', String(error))

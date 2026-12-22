@@ -133,7 +133,10 @@ if (process.platform === 'win32' && !is.dev && !process.argv.includes('noadmin')
 const gotTheLock = app.requestSingleInstanceLock()
 
 if (!gotTheLock) {
-  app.quit()
+  // Exit immediately without emitting before-quit/will-quit or running init(),
+  // otherwise a second instance (e.g. clash:// deep link or desktop icon click)
+  // would race init() and disable the primary instance's OS system proxy.
+  app.exit(0)
 }
 
 export function customRelaunch(): void {
@@ -150,61 +153,65 @@ exit
   })
 }
 
-if (process.platform === 'linux') {
-  app.relaunch = customRelaunch
-}
-
-// Electron requires this switch before ready. Never block startup on an absent config.
-if (process.platform === 'win32') {
-  try {
-    if (yaml.parse(readFileSync(appConfigPath(), 'utf8'))?.disableHardwareAcceleration === true) {
-      app.disableHardwareAcceleration()
-    }
-  } catch {
-    // Normal config initialization handles first launch and malformed files.
-  }
-}
-
-if (process.platform === 'win32' && !exePath().startsWith('C')) {
-  // https://github.com/electron/electron/issues/43278
-  // https://github.com/electron/electron/issues/36698
-  app.commandLine.appendSwitch('in-process-gpu')
-}
-
-const initPromise = init()
 const startupReady = Promise.withResolvers<void>()
+let initPromise: Promise<void> = Promise.resolve()
 
-app.on('second-instance', async (_event, commandline) => {
-  const page = lightPageFromArgs(commandline)
-  if (page) {
-    lightPage = page
-    lastHash = '#/' + page
-    const win = mainWindow
-    showMainWindow()
-    if (win && !win.isDestroyed()) {
-      const navigate = (): void => {
-        if (win === mainWindow && !win.isDestroyed()) {
-          void win.webContents
-            .executeJavaScript(`location.hash = ${JSON.stringify(lastHash)}`)
-            .catch(() => {})
-        }
+if (gotTheLock) {
+  if (process.platform === 'linux') {
+    app.relaunch = customRelaunch
+  }
+
+  // Electron requires this switch before ready. Never block startup on an absent config.
+  if (process.platform === 'win32') {
+    try {
+      if (yaml.parse(readFileSync(appConfigPath(), 'utf8'))?.disableHardwareAcceleration === true) {
+        app.disableHardwareAcceleration()
       }
-      if (win.webContents.isLoading()) win.webContents.once('did-finish-load', navigate)
-      else navigate()
+    } catch {
+      // Normal config initialization handles first launch and malformed files.
     }
-    return
   }
-  showMainWindow()
-  const url = commandline.pop()
-  if (url) {
-    await handleDeepLink(url)
-  }
-})
 
-app.on('open-url', async (_event, url) => {
-  showMainWindow()
-  await handleDeepLink(url)
-})
+  if (process.platform === 'win32' && !exePath().startsWith('C')) {
+    // https://github.com/electron/electron/issues/43278
+    // https://github.com/electron/electron/issues/36698
+    app.commandLine.appendSwitch('in-process-gpu')
+  }
+
+  initPromise = init()
+
+  app.on('second-instance', async (_event, commandline) => {
+    const page = lightPageFromArgs(commandline)
+    if (page) {
+      lightPage = page
+      lastHash = '#/' + page
+      const win = mainWindow
+      showMainWindow()
+      if (win && !win.isDestroyed()) {
+        const navigate = (): void => {
+          if (win === mainWindow && !win.isDestroyed()) {
+            void win.webContents
+              .executeJavaScript(`location.hash = ${JSON.stringify(lastHash)}`)
+              .catch(() => {})
+          }
+        }
+        if (win.webContents.isLoading()) win.webContents.once('did-finish-load', navigate)
+        else navigate()
+      }
+      return
+    }
+    showMainWindow()
+    const url = commandline.pop()
+    if (url) {
+      await handleDeepLink(url)
+    }
+  })
+
+  app.on('open-url', async (_event, url) => {
+    showMainWindow()
+    await handleDeepLink(url)
+  })
+}
 
 // If shutdown overlaps startup, let the UI finish initializing on a failed
 // stop so the user can still retry. All quit requests share the same result.
@@ -242,109 +249,114 @@ async function shutdown(): Promise<boolean> {
   return true
 }
 
-app.on('before-quit', (event) => {
-  event.preventDefault()
-  void quitSafely()
-})
-
-app.on('will-quit', () => {
-  if (!sysProxyDisabled) {
-    disableSysProxySync()
-    sysProxyDisabled = true
-  }
-})
-
-powerMonitor.on('shutdown', () => {
-  void quitSafely()
-})
-
 // 获取系统语言
 function getSystemLanguage(): 'zh-CN' | 'en-US' {
   const locale = app.getLocale()
   return locale.startsWith('zh') ? 'zh-CN' : 'en-US'
 }
 
-// This method will be called when Electron has finished
-// initialization and is ready to create browser windows.
-// Some APIs can only be used after this event occurs.
-app.whenReady().then(async () => {
-  // Set app user model id for windows
-  electronApp.setAppUserModelId('party.mihomo.app')
+if (gotTheLock) {
+  app.on('before-quit', (event) => {
+    event.preventDefault()
+    void quitSafely()
+  })
 
-  try {
-    await initPromise
-    const appConfig = await getAppConfig()
-    // 如果配置中没有语言设置，则使用系统语言
-    if (!appConfig.language) {
-      const systemLanguage = getSystemLanguage()
-      await patchAppConfig({ language: systemLanguage })
-      appConfig.language = systemLanguage
+  app.on('will-quit', () => {
+    if (!sysProxyDisabled) {
+      disableSysProxySync()
+      sysProxyDisabled = true
     }
-    await initI18n({ lng: appConfig.language })
-  } catch (e) {
-    startupReady.resolve()
-    dialog.showErrorBox(
-      i18next.isInitialized ? i18next.t('common.error.initFailed') : 'Initialization failed',
-      `${e}`
-    )
-    app.quit()
-    return
-  }
-  if (await quitting) return
-  try {
-    const resumed = await startOrResumeCore()
-    // A failed takeover must leave the previous owner's system proxy alone.
-    const { sysProxy } = await getAppConfig()
-    if (await quitting) return
-    await triggerSysProxy(sysProxy.enable).catch(() => {})
-    if (await quitting) return
-    void initProfileUpdater(resumed).catch((error) => {
-      dialog.showErrorBox(i18next.t('common.error.initFailed'), String(error))
-    })
-  } catch (e) {
-    if (await quitting) return
-    dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
-    if (e instanceof NativeSessionError) {
-      // Leave the existing tray, proxy settings and core intact for a retry.
-      app.exit(1)
+  })
+
+  powerMonitor.on('shutdown', () => {
+    void quitSafely()
+  })
+
+  // This method will be called when Electron has finished
+  // initialization and is ready to create browser windows.
+  // Some APIs can only be used after this event occurs.
+  app.whenReady().then(async () => {
+    // Set app user model id for windows
+    electronApp.setAppUserModelId('party.mihomo.app')
+
+    try {
+      await initPromise
+      const appConfig = await getAppConfig()
+      // 如果配置中没有语言设置，则使用系统语言
+      if (!appConfig.language) {
+        const systemLanguage = getSystemLanguage()
+        await patchAppConfig({ language: systemLanguage })
+        appConfig.language = systemLanguage
+      }
+      await initI18n({ lng: appConfig.language })
+    } catch (e) {
+      startupReady.resolve()
+      dialog.showErrorBox(
+        i18next.isInitialized ? i18next.t('common.error.initFailed') : 'Initialization failed',
+        `${e}`
+      )
+      app.quit()
       return
     }
-  } finally {
-    startupReady.resolve()
-  }
-  if (await quitting) return
-  void startSSIDCheck()
-  try {
-    await startMonitor()
-  } catch {
-    // ignore
-  }
-  if (await quitting) return
+    if (await quitting) return
+    try {
+      const resumed = await startOrResumeCore()
+      // A failed takeover must leave the previous owner's system proxy alone.
+      const { sysProxy } = await getAppConfig()
+      if (await quitting) return
+      await triggerSysProxy(sysProxy.enable).catch(() => {})
+      if (await quitting) return
+      void initProfileUpdater(resumed).catch((error) => {
+        dialog.showErrorBox(i18next.t('common.error.initFailed'), String(error))
+      })
+    } catch (e) {
+      if (await quitting) return
+      dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), `${e}`)
+      if (e instanceof NativeSessionError) {
+        // Leave the existing tray, proxy settings and core intact for a retry.
+        app.exit(1)
+        return
+      }
+    } finally {
+      startupReady.resolve()
+    }
+    if (await quitting) return
+    void startSSIDCheck()
+    try {
+      await startMonitor()
+    } catch {
+      // ignore
+    }
+    if (await quitting) return
 
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    // Default open or close DevTools by F12 in development
+    // and ignore CommandOrControl + R in production.
+    // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+    app.on('browser-window-created', (_, window) => {
+      optimizer.watchWindowShortcuts(window)
+    })
+    const { showFloatingWindow: showFloating = false, disableTray = false } = await getAppConfig()
+    if (await quitting) return
+    registerIpcMainHandlers()
+    await createWindow()
+    if (await quitting) return
+    if (showFloating) {
+      showFloatingWindow()
+    }
+    if (!disableTray) {
+      await createTray()
+    }
+    await initShortcut()
+    app.on('activate', function () {
+      // On macOS it's common to re-create a window in the app when the
+      // dock icon is clicked and there are no other windows open.
+      showMainWindow()
+    })
   })
-  const { showFloatingWindow: showFloating = false, disableTray = false } = await getAppConfig()
-  if (await quitting) return
-  registerIpcMainHandlers()
-  await createWindow()
-  if (await quitting) return
-  if (showFloating) {
-    showFloatingWindow()
-  }
-  if (!disableTray) {
-    await createTray()
-  }
-  await initShortcut()
-  app.on('activate', function () {
-    // On macOS it's common to re-create a window in the app when the
-    // dock icon is clicked and there are no other windows open.
-    showMainWindow()
-  })
-})
+
+  // The tray and core must survive when the last BrowserWindow is reclaimed.
+  app.on('window-all-closed', () => {})
+}
 
 async function handleDeepLink(url: string): Promise<void> {
   if (!url.startsWith('clash://') && !url.startsWith('mihomo://')) return
@@ -375,9 +387,6 @@ async function handleDeepLink(url: string): Promise<void> {
   }
 }
 
-// The tray and core must survive when the last BrowserWindow is reclaimed.
-app.on('window-all-closed', () => {})
-
 let released = false
 let creatingWindow: Promise<void> | undefined
 let pendingShow = false
@@ -403,7 +412,7 @@ function scheduleIdle(win: BrowserWindow, config: IAppConfig): void {
     async () => {
       if (win !== mainWindow || win.isVisible()) return
       if (autoQuitWithoutCore) {
-        await quitWithoutCore()
+        await quitWithoutCore({ shouldAbort: () => win !== mainWindow || win.isVisible() })
         return
       }
       const url = win.webContents.getURL()

@@ -1,6 +1,6 @@
 import { exec } from 'child_process'
 import { promisify } from 'util'
-import { getAppConfig } from '../config'
+import { getAppConfig, getControledMihomoConfig } from '../config'
 import { mainWindow } from '..'
 import { ipcMain, net } from 'electron'
 import { applyCoreConfigPatch, getDefaultDevice } from '../core/manager'
@@ -31,6 +31,7 @@ export async function getCurrentSSID(): Promise<string | undefined> {
 }
 
 let lastSSID: string | undefined
+let lastPauseSSIDKey: string | undefined
 let checkingSSID = false
 let ssidTimer: NodeJS.Timeout | undefined
 let ssidStopped = false
@@ -40,14 +41,32 @@ export async function checkSSID(): Promise<void> {
   checkingSSID = true
   try {
     const { pauseSSID = [] } = await getAppConfig()
-    if (pauseSSID.length === 0) return
+    if (pauseSSID.length === 0) {
+      lastPauseSSIDKey = undefined
+      return
+    }
+    const modeBefore = (await getControledMihomoConfig()).mode
     const currentSSID = await getCurrentSSID()
-    if (ssidStopped || currentSSID === lastSSID) return
+    if (ssidStopped) return
     const { pauseSSID: latestPauseSSID = [] } = await getAppConfig()
-    if (latestPauseSSID.length === 0) return
+    if (latestPauseSSID.length === 0) {
+      lastPauseSSIDKey = undefined
+      return
+    }
+    const pauseKey = JSON.stringify(latestPauseSSID)
+    if (currentSSID === lastSSID && pauseKey === lastPauseSSIDKey) return
+    // If the user manually changed outbound mode while getCurrentSSID() was in flight,
+    // do not clobber their manual choice on this tick.
+    const modeAfter = (await getControledMihomoConfig()).mode
+    if (modeAfter !== modeBefore) {
+      lastSSID = currentSSID
+      lastPauseSSIDKey = pauseKey
+      return
+    }
     const targetMode = currentSSID && latestPauseSSID.includes(currentSSID) ? 'direct' : 'rule'
     await applyCoreConfigPatch({ mode: targetMode })
     lastSSID = currentSSID
+    lastPauseSSIDKey = pauseKey
     mainWindow?.webContents.send('controledMihomoConfigUpdated')
     mainWindow?.webContents.send('groupsUpdated')
     ipcMain.emit('updateTrayMenu')
@@ -72,6 +91,8 @@ export async function startSSIDCheck(): Promise<void> {
 
 export function stopSSIDCheck(): void {
   ssidStopped = true
+  lastSSID = undefined
+  lastPauseSSIDKey = undefined
   if (ssidTimer) {
     clearInterval(ssidTimer)
     ssidTimer = undefined

@@ -10,10 +10,17 @@ import {
   stopSubStoreBackendServer,
   downloadSubStore
 } from '@renderer/utils/ipc'
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { HiExternalLink } from 'react-icons/hi'
 import { useTranslation } from 'react-i18next'
 import { IoMdCloudDownload } from 'react-icons/io'
+
+let activeSubStoreUpdate: Promise<void> | undefined
+const updateListeners = new Set<(updating: boolean, finished?: boolean) => void>()
+
+function notifySubStoreUpdate(updating: boolean, finished = false): void {
+  updateListeners.forEach((listener) => listener(updating, finished))
+}
 
 const SubStore: React.FC = () => {
   const { t } = useTranslation()
@@ -21,14 +28,34 @@ const SubStore: React.FC = () => {
   const { useCustomSubStore, customSubStoreUrl } = appConfig || {}
   const [backendPort, setBackendPort] = useState<number | undefined>()
   const [frontendPort, setFrontendPort] = useState<number | undefined>()
-  const [isUpdating, setIsUpdating] = useState(false)
-  const getPort = async (): Promise<void> => {
-    setBackendPort(await subStorePort())
-    setFrontendPort(await subStoreFrontendPort())
-  }
+  const [isUpdating, setIsUpdating] = useState(() => Boolean(activeSubStoreUpdate))
+
+  const loadPorts = useCallback(async (isCancelled?: () => boolean): Promise<void> => {
+    const [bPort, fPort] = await Promise.all([subStorePort(), subStoreFrontendPort()])
+    if (isCancelled?.()) return
+    setBackendPort(bPort)
+    setFrontendPort(fPort)
+  }, [])
+
   useEffect(() => {
-    getPort().catch((error) => alert(error))
-  }, [useCustomSubStore])
+    let cancelled = false
+    const onUpdate = (updating: boolean, finished?: boolean): void => {
+      if (cancelled) return
+      setIsUpdating(updating)
+      if (finished) {
+        setFrontendPort(0)
+        void loadPorts(() => cancelled).catch((error) => alert(error))
+      }
+    }
+    updateListeners.add(onUpdate)
+    if (!activeSubStoreUpdate) {
+      void loadPorts(() => cancelled).catch((error) => alert(error))
+    }
+    return (): void => {
+      cancelled = true
+      updateListeners.delete(onUpdate)
+    }
+  }, [useCustomSubStore, loadPorts])
 
   if (!isUpdating && !useCustomSubStore && !backendPort) return null
   if (!isUpdating && !frontendPort) return null
@@ -48,24 +75,27 @@ const SubStore: React.FC = () => {
               isLoading={isUpdating}
               isDisabled={isUpdating}
               onPress={async () => {
-                if (isUpdating) return
-                try {
-                  new Notification(t('substore.updating'))
-                  setIsUpdating(true)
-                  await downloadSubStore()
-                  await stopSubStoreBackendServer()
-                  await startSubStoreBackendServer()
-                  await new Promise((resolve) => setTimeout(resolve, 1000))
-                  setFrontendPort(0)
-                  await stopSubStoreFrontendServer()
-                  await startSubStoreFrontendServer()
-                  await getPort()
-                  new Notification(t('substore.updateCompleted'))
-                } catch (e) {
-                  new Notification(`${t('substore.updateFailed')}: ${e}`)
-                } finally {
-                  setIsUpdating(false)
-                }
+                if (activeSubStoreUpdate) return
+                const run = (async (): Promise<void> => {
+                  try {
+                    new Notification(t('substore.updating'))
+                    notifySubStoreUpdate(true)
+                    await downloadSubStore()
+                    await stopSubStoreBackendServer()
+                    await startSubStoreBackendServer()
+                    await new Promise((resolve) => setTimeout(resolve, 1000))
+                    await stopSubStoreFrontendServer()
+                    await startSubStoreFrontendServer()
+                    new Notification(t('substore.updateCompleted'))
+                  } catch (e) {
+                    new Notification(`${t('substore.updateFailed')}: ${e}`)
+                  }
+                })().finally(() => {
+                  if (activeSubStoreUpdate === run) activeSubStoreUpdate = undefined
+                  notifySubStoreUpdate(false, true)
+                })
+                activeSubStoreUpdate = run
+                await run
               }}
             >
               <IoMdCloudDownload className="text-lg" />
@@ -77,7 +107,7 @@ const SubStore: React.FC = () => {
               size="sm"
               className="app-nodrag"
               variant="light"
-              isDisabled={!frontendPort || (!useCustomSubStore && !backendPort)}
+              isDisabled={isUpdating || !frontendPort || (!useCustomSubStore && !backendPort)}
               onPress={() => {
                 open(
                   `http://127.0.0.1:${frontendPort}?api=${useCustomSubStore ? customSubStoreUrl : `http://127.0.0.1:${backendPort}`}`
@@ -89,7 +119,7 @@ const SubStore: React.FC = () => {
           </div>
         }
       >
-        {!!frontendPort && (useCustomSubStore || !!backendPort) && (
+        {!isUpdating && !!frontendPort && (useCustomSubStore || !!backendPort) && (
           <iframe
             className="w-full h-full"
             allow="clipboard-write; clipboard-read"

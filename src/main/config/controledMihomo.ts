@@ -102,3 +102,13 @@ export function resetControledMihomoConfigCache(): Promise<void> {
     controledMihomoConfig = undefined
   })
 }
+
+export function withControledMihomoConfigLock<T>(action: () => Promise<T>): Promise<T> {
+  return commitControled(async () => {
+    try {
+      return await action()
+    } finally {
+      controledMihomoConfig = undefined
+    }
+  })
+}

@@ -4,10 +4,10 @@ import {
   flushOverrideConfig,
   flushProfileConfig,
   getAppConfig,
-  resetAppConfigCache,
-  resetControledMihomoConfigCache,
-  resetOverrideConfigCache,
-  resetProfileConfigCache
+  withAppConfigLock,
+  withControledMihomoConfigLock,
+  withOverrideConfigLock,
+  withProfileConfigLock
 } from '../config'
 import dayjs from 'dayjs'
 import AdmZip from 'adm-zip'
@@ -24,9 +24,9 @@ import {
   subStoreDir,
   themesDir
 } from '../utils/dirs'
-import { clearProfileUpdaters } from '../core/profileUpdater'
-import { stopCore } from '../core/manager'
-import { stopSSIDCheck } from '../sys/ssid'
+import { clearProfileUpdaters, initProfileUpdater } from '../core/profileUpdater'
+import { startOrResumeCore, suspendCoreForRestore } from '../core/manager'
+import { startSSIDCheck, stopSSIDCheck } from '../sys/ssid'
 import { stopSubStoreBackendServer, stopSubStoreFrontendServer } from './server'
 
 let backupPending = Promise.resolve()
@@ -51,13 +51,11 @@ async function flushAllConfigs(): Promise<void> {
   ])
 }
 
-async function resetAllConfigCaches(): Promise<void> {
-  await Promise.all([
-    resetAppConfigCache(),
-    resetControledMihomoConfigCache(),
-    resetProfileConfigCache(),
-    resetOverrideConfigCache()
-  ])
+function withAllConfigLocks<T>(action: () => Promise<T>): Promise<T> {
+  // Canonical lock order: app -> controled -> override -> profile.
+  return withAppConfigLock(() =>
+    withControledMihomoConfigLock(() => withOverrideConfigLock(() => withProfileConfigLock(action)))
+  )
 }
 
 function addFolderSafely(zip: AdmZip, localPath: string, zipPath: string): void {
@@ -131,14 +129,24 @@ export function webdavRestore(filename: string): Promise<void> {
     assertSafeZipEntries(zip, dataDir())
 
     // Quiesce background writers, Sub-Store worker, and core before overwriting dataDir.
+    // Use suspendCoreForRestore() instead of stopCore() so a failed extraction can recover.
     clearProfileUpdaters()
     stopSSIDCheck()
     await Promise.allSettled([stopSubStoreBackendServer(), stopSubStoreFrontendServer()])
-    await stopCore()
-    await flushAllConfigs()
+    await suspendCoreForRestore()
 
-    zip.extractAllTo(dataDir(), true)
-    await resetAllConfigCaches()
+    try {
+      // Hold all 4 config write queues across extraction + cache reset so no
+      // concurrent IPC/shortcut write can overwrite freshly restored files.
+      await withAllConfigLocks(async () => {
+        zip.extractAllTo(dataDir(), true)
+      })
+    } catch (error) {
+      await startOrResumeCore().catch(() => {})
+      void initProfileUpdater(true).catch(() => {})
+      void startSSIDCheck().catch(() => {})
+      throw error
+    }
   })
 }
 

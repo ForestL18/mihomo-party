@@ -14,7 +14,7 @@ interface OverrideConfigContextType {
   setOverrideConfig: (config: IOverrideConfig) => Promise<void>
   reorderOverrides: (ids: string[]) => Promise<void>
   mutateOverrideConfig: () => void
-  addOverrideItem: (item: Partial<IOverrideItem>) => Promise<void>
+  addOverrideItem: (item: Partial<IOverrideItem>) => Promise<boolean>
   updateOverrideItem: (item: IOverrideItem) => Promise<void>
   removeOverrideItem: (id: string) => Promise<void>
 }
@@ -46,11 +46,13 @@ export const OverrideConfigProvider: React.FC<{ children: ReactNode }> = ({ chil
     }
   }
 
-  const addOverrideItem = async (item: Partial<IOverrideItem>): Promise<void> => {
+  const addOverrideItem = async (item: Partial<IOverrideItem>): Promise<boolean> => {
     try {
       await add(item)
+      return true
     } catch (e) {
       alert(e)
+      return false
     } finally {
       mutateOverrideConfig()
     }

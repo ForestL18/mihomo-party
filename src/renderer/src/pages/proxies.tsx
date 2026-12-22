@@ -5,7 +5,8 @@ import {
   getImageDataURL,
   mihomoChangeProxy,
   mihomoCloseAllConnections,
-  mihomoProxyDelay
+  mihomoProxyDelay,
+  mihomoUnfixedProxy
 } from '@renderer/utils/ipc'
 import { CgDetailsLess, CgDetailsMore } from 'react-icons/cg'
 import { TbCircleLetterD } from 'react-icons/tb'
@@ -25,23 +26,35 @@ import { useTranslation } from 'react-i18next'
 const GROUP_EXPAND_STATE_KEY = 'proxy_group_expand_state'
 const inFlightIcons = new Set<string>()
 
-// 自定义 hook 用于管理展开状态
-const useProxyState = (groups: IMihomoMixedGroup[]): {
-  virtuosoRef: React.RefObject<GroupedVirtuosoHandle | null>;
-  isOpen: boolean[];
-  setIsOpen: React.Dispatch<React.SetStateAction<boolean[]>>;
-  onScroll: (e: React.UIEvent<HTMLElement>) => void;
+// 自定义 hook 用于管理展开状态（按分组名索引，避免切换 Global/Rule 或订阅后错位）
+const useProxyState = (
+  groups: IMihomoMixedGroup[]
+): {
+  virtuosoRef: React.RefObject<GroupedVirtuosoHandle | null>
+  isOpen: Record<string, boolean>
+  setIsOpen: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
+  onScroll: (e: React.UIEvent<HTMLElement>) => void
 } => {
   const virtuosoRef = useRef<GroupedVirtuosoHandle>(null)
-  
-  // 初始化展开状态
-  const [isOpen, setIsOpen] = useState<boolean[]>(() => {
+
+  // 初始化展开状态（兼容旧版 boolean[] 存储）
+  const [isOpen, setIsOpen] = useState<Record<string, boolean>>(() => {
     try {
       const savedState = localStorage.getItem(GROUP_EXPAND_STATE_KEY)
-      return savedState ? JSON.parse(savedState) : Array(groups.length).fill(false)
+      if (!savedState) return {}
+      const parsed = JSON.parse(savedState)
+      if (Array.isArray(parsed)) {
+        const migrated: Record<string, boolean> = {}
+        groups.forEach((group, idx) => {
+          if (parsed[idx]) migrated[group.name] = true
+        })
+        return migrated
+      }
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>
+      return {}
     } catch (error) {
       console.error('Failed to load group expand state:', error)
-      return Array(groups.length).fill(false)
+      return {}
     }
   })
 
@@ -58,7 +71,7 @@ const useProxyState = (groups: IMihomoMixedGroup[]): {
     virtuosoRef,
     isOpen,
     setIsOpen,
-    onScroll: useCallback((_e: React.UIEvent<HTMLElement>) => {
+    onScroll: useCallback(() => {
       // 空实现，不再保存滚动位置
     }, [])
   }
@@ -77,20 +90,32 @@ const Proxies: React.FC = () => {
     proxyCols = 'auto',
     delayTestConcurrency = 50
   } = appConfig || {}
-  
+
   const [cols, setCols] = useState(1)
   const { virtuosoRef, isOpen, setIsOpen, onScroll } = useProxyState(groups)
   const [delaying, setDelaying] = useState<Record<string, boolean>>({})
-  const [searchValue, setSearchValue] = useState(Array(groups.length).fill(''))
+  const [searchValue, setSearchValue] = useState<Record<string, string>>({})
   const proxyChangeQueueRef = useRef(Promise.resolve())
+  const mountedRef = useRef(true)
+  const delayRunIdsRef = useRef(new Map<string, number>())
+
+  useEffect(() => {
+    mountedRef.current = true
+    const runIds = delayRunIdsRef.current
+    return (): void => {
+      mountedRef.current = false
+      runIds.clear()
+    }
+  }, [])
+
   const { groupCounts, allProxies } = useMemo(() => {
     const groupCounts: number[] = []
     const allProxies: (IMihomoProxy | IMihomoGroup)[][] = []
-    if (groups.length !== searchValue.length) setSearchValue(Array(groups.length).fill(''))
-    groups.forEach((group, index) => {
-      if (isOpen[index]) {
+    groups.forEach((group) => {
+      if (isOpen[group.name]) {
+        const query = searchValue[group.name] || ''
         let groupProxies = group.all.filter(
-          (proxy) => proxy && includesIgnoreCase(proxy.name, searchValue[index])
+          (proxy) => proxy && includesIgnoreCase(proxy.name, query)
         )
         const count = Math.floor(groupProxies.length / cols)
         groupCounts.push(groupProxies.length % cols === 0 ? count : count + 1)
@@ -130,42 +155,65 @@ const Proxies: React.FC = () => {
     [autoCloseConnection, mutate]
   )
 
-  const onProxyDelay = useCallback(async (proxy: string, url?: string, providerName?: string): Promise<IMihomoDelay> => {
+  const onUnfixProxy = useCallback(
+    (group: string): Promise<void> => {
+      const next = proxyChangeQueueRef.current.then(async () => {
+        await mihomoUnfixedProxy(group)
+        mutate()
+      })
+      proxyChangeQueueRef.current = next.catch(() => {})
+      return next
+    },
+    [mutate]
+  )
+
+  const onProxyDelay = useCallback(
+    async (proxy: string, url?: string, providerName?: string): Promise<IMihomoDelay> => {
       return await mihomoProxyDelay(proxy, url, providerName)
-    }, [])
+    },
+    []
+  )
 
   const onGroupDelay = useCallback(
     async (index: number): Promise<void> => {
       const targetGroup = groups[index]
       if (!targetGroup) return
       const groupName = targetGroup.name
-      const targetProxies = allProxies[index] ?? []
-      if (targetProxies.length === 0) {
-        setIsOpen((prev) => {
-          const newOpen = [...prev]
-          newOpen[index] = true
-          return newOpen
-        })
+      const runId = (delayRunIdsRef.current.get(groupName) ?? 0) + 1
+      delayRunIdsRef.current.set(groupName, runId)
+      const isActive = (): boolean =>
+        mountedRef.current && delayRunIdsRef.current.get(groupName) === runId
+
+      const query = searchValue[groupName] || ''
+      const targetProxies =
+        allProxies[index]?.length > 0
+          ? allProxies[index]
+          : targetGroup.all.filter((proxy) => proxy && includesIgnoreCase(proxy.name, query))
+      if (!isOpen[groupName]) {
+        setIsOpen((prev) => ({ ...prev, [groupName]: true }))
       }
       setDelaying((prev) => ({ ...prev, [groupName]: true }))
 
       try {
-        // 限制并发数量
+        // 限制并发数量，切页或重复触发时中止旧循环
         const result: Promise<void>[] = []
         const runningList: Promise<void>[] = []
         for (const proxy of targetProxies) {
+          if (!isActive()) break
           const promise = Promise.resolve().then(async () => {
+            if (!isActive()) return
             try {
               await mihomoProxyDelay(proxy.name, targetGroup.testUrl, proxy['provider-name'])
             } catch {
               // ignore
             } finally {
-              mutate()
+              if (isActive()) mutate()
             }
           })
           result.push(promise)
           const running = promise.then(() => {
-            runningList.splice(runningList.indexOf(running), 1)
+            const idx = runningList.indexOf(running)
+            if (idx !== -1) runningList.splice(idx, 1)
           })
           runningList.push(running)
           if (runningList.length >= (delayTestConcurrency || 50)) {
@@ -174,10 +222,12 @@ const Proxies: React.FC = () => {
         }
         await Promise.all(result)
       } finally {
-        setDelaying((prev) => ({ ...prev, [groupName]: false }))
+        if (isActive()) {
+          setDelaying((prev) => ({ ...prev, [groupName]: false }))
+        }
       }
     },
-    [allProxies, groups, delayTestConcurrency, mutate]
+    [allProxies, groups, isOpen, searchValue, delayTestConcurrency, mutate, setIsOpen]
   )
 
   const calcCols = useCallback((): number => {
@@ -197,7 +247,7 @@ const Proxies: React.FC = () => {
 
     handleResize() // 初始化
     window.addEventListener('resize', handleResize)
-    
+
     return (): void => {
       window.removeEventListener('resize', handleResize)
     }
@@ -205,7 +255,7 @@ const Proxies: React.FC = () => {
 
   return (
     <BasePage
-      keepWindow={searchValue.some(Boolean)}
+      keepWindow={Object.values(searchValue).some(Boolean)}
       title={t('proxies.title')}
       header={
         <>
@@ -297,55 +347,53 @@ const Proxies: React.FC = () => {
                     inFlightIcons.delete(groupIcon)
                   })
               }
-              return groups[index] ? (
+              const group = groups[index]
+              const groupOpen = group ? !!isOpen[group.name] : false
+              return group ? (
                 <div
-                  className={`w-full pt-2 ${index === groupCounts.length - 1 && !isOpen[index] ? 'pb-2' : ''} px-2`}
+                  className={`w-full pt-2 ${index === groupCounts.length - 1 && !groupOpen ? 'pb-2' : ''} px-2`}
                 >
                   <Card
                     as="div"
                     isPressable
                     fullWidth
                     onPress={() => {
-                      setIsOpen((prev) => {
-                        const newOpen = [...prev]
-                        newOpen[index] = !prev[index]
-                        return newOpen
-                      })
+                      setIsOpen((prev) => ({ ...prev, [group.name]: !prev[group.name] }))
                     }}
                   >
                     <CardBody className="w-full">
                       <div className="flex justify-between">
                         <div className="flex text-ellipsis overflow-hidden whitespace-nowrap">
-                          {groups[index].icon ? (
+                          {group.icon ? (
                             <Avatar
                               className="bg-transparent mr-2"
                               size="sm"
                               radius="sm"
                               src={
-                                groups[index].icon.startsWith('<svg')
-                                  ? `data:image/svg+xml;utf8,${groups[index].icon}`
-                                  : localStorage.getItem(groups[index].icon) || groups[index].icon
+                                group.icon.startsWith('<svg')
+                                  ? `data:image/svg+xml;utf8,${group.icon}`
+                                  : localStorage.getItem(group.icon) || group.icon
                               }
                             />
                           ) : null}
                           <div className="text-ellipsis overflow-hidden whitespace-nowrap">
                             <div
-                              title={groups[index].name}
+                              title={group.name}
                               className="inline flag-emoji h-[32px] text-md leading-[32px]"
                             >
-                              {groups[index].name}
+                              {group.name}
                             </div>
                             {proxyDisplayMode === 'full' && (
                               <div
-                                title={groups[index].type}
+                                title={group.type}
                                 className="inline ml-2 text-sm text-foreground-500"
                               >
-                                {groups[index].type}
+                                {group.type}
                               </div>
                             )}
                             {proxyDisplayMode === 'full' && (
                               <div className="inline flag-emoji ml-2 text-sm text-foreground-500">
-                                {groups[index].now}
+                                {group.now}
                               </div>
                             )}
                           </div>
@@ -353,41 +401,32 @@ const Proxies: React.FC = () => {
                         <div className="flex">
                           {proxyDisplayMode === 'full' && (
                             <Chip size="sm" className="my-1 mr-2">
-                              {groups[index].all.length}
+                              {group.all.length}
                             </Chip>
                           )}
                           <CollapseInput
-                              title={t('proxies.search.placeholder')}
-                            value={searchValue[index]}
+                            title={t('proxies.search.placeholder')}
+                            value={searchValue[group.name] || ''}
                             onValueChange={(v) => {
-                              setSearchValue((prev) => {
-                                const newSearchValue = [...prev]
-                                newSearchValue[index] = v
-                                return newSearchValue
-                              })
+                              setSearchValue((prev) => ({ ...prev, [group.name]: v }))
                             }}
                           />
                           <Button
-                              title={t('proxies.locate')}
+                            title={t('proxies.locate')}
                             variant="light"
                             size="sm"
                             isIconOnly
                             onPress={() => {
-                              if (!isOpen[index]) {
-                                setIsOpen((prev) => {
-                                  const newOpen = [...prev]
-                                  newOpen[index] = true
-                                  return newOpen
-                                })
+                              if (!isOpen[group.name]) {
+                                setIsOpen((prev) => ({ ...prev, [group.name]: true }))
                               }
                               let i = 0
                               for (let j = 0; j < index; j++) {
                                 i += groupCounts[j]
                               }
                               i += Math.floor(
-                                allProxies[index].findIndex(
-                                  (proxy) => proxy.name === groups[index].now
-                                ) / cols
+                                allProxies[index].findIndex((proxy) => proxy.name === group.now) /
+                                  cols
                               )
                               virtuosoRef.current?.scrollToIndex({
                                 index: Math.floor(i),
@@ -400,7 +439,7 @@ const Proxies: React.FC = () => {
                           <Button
                             title={t('proxies.delay.test')}
                             variant="light"
-                            isLoading={!!delaying[groups[index].name]}
+                            isLoading={!!delaying[group.name]}
                             size="sm"
                             isIconOnly
                             onPress={() => {
@@ -410,7 +449,7 @@ const Proxies: React.FC = () => {
                             <MdOutlineSpeed className="text-lg text-foreground-500" />
                           </Button>
                           <IoIosArrowBack
-                            className={`transition duration-200 ml-2 h-[32px] text-lg text-foreground-500 ${isOpen[index] ? '-rotate-90' : ''}`}
+                            className={`transition duration-200 ml-2 h-[32px] text-lg text-foreground-500 ${groupOpen ? '-rotate-90' : ''}`}
                           />
                         </div>
                       </div>
@@ -443,6 +482,7 @@ const Proxies: React.FC = () => {
                         mutateProxies={mutate}
                         onProxyDelay={onProxyDelay}
                         onSelect={onChangeProxy}
+                        onUnfix={onUnfixProxy}
                         proxy={allProxies[groupIndex][innerIndex * cols + i]}
                         group={groups[groupIndex]}
                         proxyDisplayMode={proxyDisplayMode}

@@ -3,16 +3,21 @@ import BasePage from '@renderer/components/base/base-page'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
-import { manualGrantCorePermition, restartCore, setupFirewall } from '@renderer/utils/ipc'
+import {
+  manualGrantCorePermition,
+  patchControledAndRestart,
+  restartCore,
+  setupFirewall
+} from '@renderer/utils/ipc'
 import { platform } from '@renderer/utils/init'
-import React, { Key, useState } from 'react'
+import React, { Key, useRef, useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
 
 const Tun: React.FC = () => {
   const { t } = useTranslation()
-  const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
+  const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
   const { appConfig, patchAppConfig } = useAppConfig()
   const { autoSetDNS = true } = appConfig || {}
   const { tun } = controledMihomoConfig || {}
@@ -30,7 +35,10 @@ const Tun: React.FC = () => {
     'route-exclude-address': routeExcludeAddress = []
   } = tun || {}
   const [changed, setChanged] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [granting, setGranting] = useState(false)
+  const dirtyRef = useRef(false)
+  const editVersionRef = useRef(0)
   const [values, originSetValues] = useState({
     device,
     stack,
@@ -45,7 +53,7 @@ const Tun: React.FC = () => {
   })
 
   React.useEffect(() => {
-    if (controledMihomoConfig && !changed) {
+    if (controledMihomoConfig && !dirtyRef.current && !saving) {
       originSetValues({
         device,
         stack,
@@ -59,9 +67,11 @@ const Tun: React.FC = () => {
         routeExcludeAddress
       })
     }
-  }, [controledMihomoConfig, changed])
+  }, [controledMihomoConfig, saving])
 
   const setValues = (v: typeof values): void => {
+    editVersionRef.current++
+    dirtyRef.current = true
     originSetValues(v)
     setChanged(true)
   }
@@ -83,15 +93,27 @@ const Tun: React.FC = () => {
   }
 
   const onSave = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    await patchControledMihomoConfig(patch)
-    await restartCore()
-    setChanged(false)
+    if (saving) return
+    const savedVersion = editVersionRef.current
+    setSaving(true)
+    try {
+      await patchControledAndRestart(patch)
+      await mutateControledMihomoConfig()
+      if (editVersionRef.current === savedVersion) {
+        dirtyRef.current = false
+        setChanged(false)
+      }
+    } catch (e) {
+      alert(e)
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <>
       <BasePage
-        keepWindow={changed || loading || granting}
+        keepWindow={changed || saving || loading || granting}
         title={t('tun.title')}
         header={
           changed && (
@@ -99,6 +121,8 @@ const Tun: React.FC = () => {
               size="sm"
               className="app-nodrag"
               color="primary"
+              isLoading={saving}
+              isDisabled={saving}
               onPress={() =>
                 onSave({
                   tun: {

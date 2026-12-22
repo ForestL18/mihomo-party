@@ -60,6 +60,9 @@ const Sysproxy: React.FC = () => {
   const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
   const [changed, setChanged] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const dirtyRef = React.useRef(false)
+  const editVersionRef = React.useRef(0)
   const [values, originSetValues] = useState({
     enable: sysProxy.enable,
     host: sysProxy.host ?? '',
@@ -69,7 +72,7 @@ const Sysproxy: React.FC = () => {
   })
 
   React.useEffect(() => {
-    if (appConfig?.sysProxy && !changed) {
+    if (appConfig?.sysProxy && !dirtyRef.current && !saving) {
       originSetValues({
         enable: appConfig.sysProxy.enable,
         host: appConfig.sysProxy.host ?? '',
@@ -78,9 +81,11 @@ const Sysproxy: React.FC = () => {
         pacScript: appConfig.sysProxy.pacScript ?? defaultPacScript
       })
     }
-  }, [appConfig, changed])
+  }, [appConfig, saving])
 
   const setValues = (v: typeof values): void => {
+    editVersionRef.current++
+    dirtyRef.current = true
     originSetValues(v)
     setChanged(true)
   }
@@ -104,7 +109,9 @@ const Sysproxy: React.FC = () => {
   }
 
   const onSave = async (): Promise<void> => {
-    setChanged(false)
+    if (saving) return
+    const savedVersion = editVersionRef.current
+    setSaving(true)
     try {
       await patchAppConfig({
         sysProxy: {
@@ -116,20 +123,32 @@ const Sysproxy: React.FC = () => {
         }
       })
       await setSysProxyEnabled(true)
-      mutateAppConfig()
+      await mutateAppConfig()
+      if (editVersionRef.current === savedVersion) {
+        dirtyRef.current = false
+        setChanged(false)
+      }
     } catch (e) {
-      setChanged(true)
       alert(e)
+    } finally {
+      setSaving(false)
     }
   }
 
   return (
     <BasePage
-      keepWindow={changed}
+      keepWindow={changed || saving}
       title={t('sysproxy.title')}
       header={
         changed && (
-          <Button color="primary" className="app-nodrag" size="sm" onPress={onSave}>
+          <Button
+            color="primary"
+            className="app-nodrag"
+            size="sm"
+            isLoading={saving}
+            isDisabled={saving}
+            onPress={onSave}
+          >
             {t('common.save')}
           </Button>
         )
