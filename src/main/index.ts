@@ -17,7 +17,7 @@ import { initShortcut } from './resolve/shortcut'
 import { execSync, spawn } from 'child_process'
 import { createElevateTask } from './sys/misc'
 import { startSSIDCheck } from './sys/ssid'
-import { initProfileUpdater } from './core/profileUpdater'
+import { clearProfileUpdaters, initProfileUpdater } from './core/profileUpdater'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { appConfigPath, exePath, taskDir } from './utils/dirs'
 import path from 'path'
@@ -169,6 +169,7 @@ if (process.platform === 'win32' && !exePath().startsWith('C')) {
 }
 
 const initPromise = init()
+const startupReady = Promise.withResolvers<void>()
 
 app.on('second-instance', async (_event, commandline) => {
   const page = lightPageFromArgs(commandline)
@@ -211,6 +212,7 @@ function quitSafely(): Promise<boolean> {
 
 async function shutdown(): Promise<boolean> {
   cancelIdle()
+  clearProfileUpdaters()
   try {
     await stopCore()
   } catch (error) {
@@ -268,6 +270,7 @@ app.whenReady().then(async () => {
     await initI18n({ lng: appConfig.language })
     await initPromise
   } catch (e) {
+    startupReady.resolve()
     dialog.showErrorBox(i18next.t('common.error.initFailed'), `${e}`)
     app.quit()
     return
@@ -291,6 +294,8 @@ app.whenReady().then(async () => {
       app.exit(1)
       return
     }
+  } finally {
+    startupReady.resolve()
   }
   if (await quitting) return
   void startSSIDCheck()
@@ -328,6 +333,8 @@ app.whenReady().then(async () => {
 
 async function handleDeepLink(url: string): Promise<void> {
   if (!url.startsWith('clash://') && !url.startsWith('mihomo://')) return
+  await startupReady.promise
+  if (quitting) return
 
   const urlObj = new URL(url)
   switch (urlObj.host) {
@@ -501,12 +508,8 @@ async function createWindowInternal(restoring = false): Promise<void> {
     if (mainWindow) mainWindowState.saveState(mainWindow)
   })
 
-  mainWindow.on('session-end', async () => {
-    if (!sysProxyDisabled) {
-      disableSysProxySync()
-      sysProxyDisabled = true
-    }
-    await stopCore().catch(() => {})
+  mainWindow.on('session-end', () => {
+    void quitSafely()
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {

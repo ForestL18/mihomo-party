@@ -18,7 +18,20 @@ const dependencies = `
   export const mihomoProfileWorkDir = id => fixture().file('work-' + id)
   export const mihomoWorkDir = () => fixture().directory
   export const hasRunningCore = () => fixture().running
-  export const restartCore = options => fixture().restart(options)
+  export const restartCore = async (options) => {
+    const wasRunning = fixture().running
+    await options?.beforeRestart?.()
+    try {
+      await fixture().restart(options)
+    } catch (error) {
+      if (options?.rollback) {
+        await options.rollback()
+        if (wasRunning && !fixture().running) await fixture().restart(options)
+        else fixture().restores++
+      }
+      throw error
+    }
+  }
   export const generateProfile = () => fixture().restores++
   export const ensureBackendPort = () => 0
   export const defaultProfile = {}
@@ -41,7 +54,7 @@ const hooks = registerHooks({
   }
 })
 const profiles = await import('../src/main/config/profile.ts')
-const { initProfileUpdater, removeProfileUpdater } = await import(
+const { clearProfileUpdaters, initProfileUpdater, removeProfileUpdater } = await import(
   '../src/main/core/profileUpdater.ts'
 )
 hooks.deregister()
@@ -335,4 +348,6 @@ test('valid server hours respect fixed intervals and still support long periods'
   assert.equal((await profiles.getProfileConfig(true)).items[0].interval, 720 * 60)
   assert.deepEqual([...state.timers.values()], [0x7fffffff])
   assert.equal(state.restarts, 0)
+  clearProfileUpdaters()
+  assert.equal(state.timers.size, 0)
 })

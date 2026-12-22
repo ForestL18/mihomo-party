@@ -1,10 +1,9 @@
 import { exec } from 'child_process'
 import { promisify } from 'util'
-import { getAppConfig, patchControledMihomoConfig } from '../config'
-import { patchMihomoConfig } from '../core/mihomoApi'
+import { getAppConfig } from '../config'
 import { mainWindow } from '..'
 import { ipcMain, net } from 'electron'
-import { getDefaultDevice } from '../core/manager'
+import { applyCoreConfigPatch, getDefaultDevice } from '../core/manager'
 
 export async function getCurrentSSID(): Promise<string | undefined> {
   if (process.platform === 'win32') {
@@ -32,7 +31,10 @@ export async function getCurrentSSID(): Promise<string | undefined> {
 }
 
 let lastSSID: string | undefined
+let checkingSSID = false
 export async function checkSSID(): Promise<void> {
+  if (checkingSSID) return
+  checkingSSID = true
   try {
     const { pauseSSID = [] } = await getAppConfig()
     if (pauseSSID.length === 0) return
@@ -40,18 +42,20 @@ export async function checkSSID(): Promise<void> {
     if (currentSSID === lastSSID) return
     lastSSID = currentSSID
     if (currentSSID && pauseSSID.includes(currentSSID)) {
-      await patchControledMihomoConfig({ mode: 'direct' })
-      await patchMihomoConfig({ mode: 'direct' })
+      await applyCoreConfigPatch({ mode: 'direct' })
       mainWindow?.webContents.send('controledMihomoConfigUpdated')
+      mainWindow?.webContents.send('groupsUpdated')
       ipcMain.emit('updateTrayMenu')
     } else {
-      await patchControledMihomoConfig({ mode: 'rule' })
-      await patchMihomoConfig({ mode: 'rule' })
+      await applyCoreConfigPatch({ mode: 'rule' })
       mainWindow?.webContents.send('controledMihomoConfigUpdated')
+      mainWindow?.webContents.send('groupsUpdated')
       ipcMain.emit('updateTrayMenu')
     }
   } catch {
     // ignore
+  } finally {
+    checkingSSID = false
   }
 }
 

@@ -112,6 +112,19 @@ export function exited(pid: number): boolean {
   }
 }
 
+export async function isOwnedCoreAlive(core: CoreIdentity): Promise<boolean> {
+  if (exited(core.pid)) return false
+  if (!hasNativeHelper()) return true
+  try {
+    const current = await inspectCore(helper(), core.pid)
+    return current.stamp === core.stamp
+  } catch (error) {
+    const code = (error as { code?: number }).code
+    if (code === 7 || exited(core.pid)) return false
+    return true
+  }
+}
+
 async function taskList(): Promise<string> {
   const { stdout } = await promisify(execFile)(
     join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe'),

@@ -14,10 +14,8 @@ import {
   mihomoUnfixedProxy,
   mihomoUpdateProxyProviders,
   mihomoUpdateRuleProviders,
-  mihomoUpgrade,
   mihomoUpgradeGeo,
-  mihomoVersion,
-  patchMihomoConfig
+  mihomoVersion
 } from '../core/mihomoApi'
 import { checkAutoRun, disableAutoRun, enableAutoRun } from '../sys/autoRun'
 import {
@@ -55,7 +53,13 @@ import {
   ensureFrontendPort,
   ensureBackendPort
 } from '../resolve/server'
-import { manualGrantCorePermition, quitWithoutCore, restartCore } from '../core/manager'
+import {
+  manualGrantCorePermition,
+  patchCoreRuntime,
+  quitWithoutCore,
+  restartCore,
+  upgradeCore
+} from '../core/manager'
 import { triggerSysProxy } from '../sys/sysproxy'
 import { checkUpdate, downloadAndInstallUpdate } from '../resolve/autoUpdater'
 import {
@@ -141,14 +145,14 @@ export function registerIpcMainHandlers(): void {
   )
   ipcMain.handle('mihomoUnfixedProxy', (_e, group) => ipcErrorWrapper(mihomoUnfixedProxy)(group))
   ipcMain.handle('mihomoUpgradeGeo', ipcErrorWrapper(mihomoUpgradeGeo))
-  ipcMain.handle('mihomoUpgrade', ipcErrorWrapper(mihomoUpgrade))
+  ipcMain.handle('mihomoUpgrade', ipcErrorWrapper(upgradeCore))
   ipcMain.handle('mihomoProxyDelay', (_e, proxy, url, providerName) =>
     ipcErrorWrapper(mihomoProxyDelay)(proxy, url, providerName)
   )
   ipcMain.handle('mihomoGroupDelay', (_e, group, url) =>
     ipcErrorWrapper(mihomoGroupDelay)(group, url)
   )
-  ipcMain.handle('patchMihomoConfig', (_e, patch) => ipcErrorWrapper(patchMihomoConfig)(patch))
+  ipcMain.handle('patchMihomoConfig', (_e, patch) => ipcErrorWrapper(patchCoreRuntime)(patch))
   ipcMain.handle('checkAutoRun', ipcErrorWrapper(checkAutoRun))
   ipcMain.handle('enableAutoRun', ipcErrorWrapper(enableAutoRun))
   ipcMain.handle('disableAutoRun', ipcErrorWrapper(disableAutoRun))

@@ -33,24 +33,92 @@ const sources = new Map<ProviderKind, Map<string, ProviderSource>>()
 let runtimePath: string
 export let runtimeRevision = 0
 
+export interface StagedProfile {
+  temp: string
+  target: string
+  profile: IMihomoConfig
+  current: string | undefined
+  diffWorkDir: boolean
+  workDir: string
+  logLevel?: IMihomoConfig['log-level']
+  tun?: IMihomoConfig['tun']
+}
+
 let pendingGenerate = Promise.resolve()
 
-export function generateProfile(): Promise<void> {
-  const result = pendingGenerate.then(generateProfileInternal)
-  pendingGenerate = result.catch(() => {})
+function serializeGenerate<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pendingGenerate.then(operation)
+  pendingGenerate = result.then(
+    () => {},
+    () => {}
+  )
   return result
 }
 
-async function generateProfileInternal(): Promise<void> {
+async function buildProfile(): Promise<Omit<StagedProfile, 'temp'>> {
   const { current } = await getProfileConfig()
   const { diffWorkDir = false } = await getAppConfig()
   const currentProfile = await overrideProfile(current, await getProfile(current))
   const controledMihomoConfig = await getControledMihomoConfig()
-  const profile = deepMerge(currentProfile, controledMihomoConfig)
+  const profile = deepMerge(currentProfile, structuredClone(controledMihomoConfig))
   if (diffWorkDir) {
     await prepareProfileWorkDir(current)
   }
+  const workDir = diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir()
   const target = diffWorkDir ? mihomoWorkConfigPath(current) : mihomoWorkConfigPath('work')
+  return {
+    target,
+    profile,
+    current,
+    diffWorkDir,
+    workDir,
+    logLevel: controledMihomoConfig['log-level'],
+    tun: controledMihomoConfig.tun
+  }
+}
+
+// Write a candidate runtime config to a unique temp file for validation without
+// touching work/config.yaml or live group/provider metadata.
+export async function stageProfile(): Promise<StagedProfile> {
+  const built = await buildProfile()
+  const temp = built.target + '.' + randomUUID()
+  try {
+    await writeFile(temp, yaml.stringify(built.profile))
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+  return { ...built, temp }
+}
+
+export async function discardStagedProfile(staged: StagedProfile): Promise<void> {
+  await rm(staged.temp, { force: true }).catch(() => {})
+}
+
+// Publish the validated staged profile and hold the publish queue while the
+// newly spawned core reads work/config.yaml and reaches readiness.
+export function withRuntimePublish<T>(
+  staged: StagedProfile,
+  operation: () => Promise<T>
+): Promise<T> {
+  return serializeGenerate(async () => {
+    try {
+      await rename(staged.temp, staged.target)
+    } catch (error) {
+      await rm(staged.temp, { force: true }).catch(() => {})
+      throw error
+    }
+    rememberProfile(staged.profile, staged.target)
+    return await operation()
+  })
+}
+
+export function generateProfile(): Promise<void> {
+  return serializeGenerate(generateProfileInternal)
+}
+
+async function generateProfileInternal(): Promise<void> {
+  const { target, profile } = await buildProfile()
   const temp = target + '.' + randomUUID()
   try {
     await writeFile(temp, yaml.stringify(profile))

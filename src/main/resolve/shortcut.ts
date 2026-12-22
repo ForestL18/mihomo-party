@@ -7,10 +7,17 @@ import {
   patchControledMihomoConfig
 } from '../config'
 import { triggerSysProxy } from '../sys/sysproxy'
-import { patchMihomoConfig } from '../core/mihomoApi'
-import { quitWithoutCore, restartCore } from '../core/manager'
+import { applyCoreConfigPatch, quitWithoutCore, restartCore } from '../core/manager'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import i18next from '../../shared/i18n'
+
+let pendingSysProxyShortcut = Promise.resolve()
+
+function serializeSysProxyShortcut(action: () => Promise<void>): Promise<void> {
+  const result = pendingSysProxyShortcut.then(action)
+  pendingSysProxyShortcut = result.catch(() => {})
+  return result
+}
 
 export async function registerShortcut(
   oldShortcut: string,
@@ -35,41 +42,54 @@ export async function registerShortcut(
       })
     }
     case 'triggerSysProxyShortcut': {
-      return globalShortcut.register(newShortcut, async () => {
-        const {
-          sysProxy: { enable }
-        } = await getAppConfig()
-        try {
-          await triggerSysProxy(!enable)
-          await patchAppConfig({ sysProxy: { enable: !enable } })
-          new Notification({
-            title: i18next.t(!enable ? 'common.notification.systemProxyEnabled' : 'common.notification.systemProxyDisabled')
-          }).show()
-          mainWindow?.webContents.send('appConfigUpdated')
-          floatingWindow?.webContents.send('appConfigUpdated')
-        } catch {
-          // ignore
-        } finally {
-          ipcMain.emit('updateTrayMenu')
-        }
+      return globalShortcut.register(newShortcut, () => {
+        void serializeSysProxyShortcut(async () => {
+          const {
+            sysProxy: { enable }
+          } = await getAppConfig()
+          try {
+            await triggerSysProxy(!enable)
+            await patchAppConfig({ sysProxy: { enable: !enable } })
+            new Notification({
+              title: i18next.t(
+                !enable
+                  ? 'common.notification.systemProxyEnabled'
+                  : 'common.notification.systemProxyDisabled'
+              )
+            }).show()
+            mainWindow?.webContents.send('appConfigUpdated')
+            floatingWindow?.webContents.send('appConfigUpdated')
+          } catch {
+            // ignore
+          } finally {
+            ipcMain.emit('updateTrayMenu')
+          }
+        })
       })
     }
     case 'triggerTunShortcut': {
       return globalShortcut.register(newShortcut, async () => {
-        const { tun } = await getControledMihomoConfig()
-        const enable = tun?.enable ?? false
+        let nextEnable = false
         try {
-          if (!enable) {
-            await patchControledMihomoConfig({ tun: { enable: !enable }, dns: { enable: true } })
-          } else {
-            await patchControledMihomoConfig({ tun: { enable: !enable } })
-          }
-          await restartCore()
+          await restartCore({
+            beforeRestart: async () => {
+              const { tun } = await getControledMihomoConfig()
+              nextEnable = !(tun?.enable ?? false)
+              await patchControledMihomoConfig(
+                nextEnable
+                  ? { tun: { enable: nextEnable }, dns: { enable: true } }
+                  : { tun: { enable: nextEnable } },
+                { skipGenerate: true }
+              )
+            }
+          })
           new Notification({
-            title: i18next.t(!enable ? 'common.notification.tunEnabled' : 'common.notification.tunDisabled')
+            title: i18next.t(
+              nextEnable ? 'common.notification.tunEnabled' : 'common.notification.tunDisabled'
+            )
           }).show()
           mainWindow?.webContents.send('controledMihomoConfigUpdated')
-          floatingWindow?.webContents.send('appConfigUpdated')
+          floatingWindow?.webContents.send('controledMihomoConfigUpdated')
         } catch {
           // ignore
         } finally {
@@ -79,35 +99,50 @@ export async function registerShortcut(
     }
     case 'ruleModeShortcut': {
       return globalShortcut.register(newShortcut, async () => {
-        await patchControledMihomoConfig({ mode: 'rule' })
-        await patchMihomoConfig({ mode: 'rule' })
-        new Notification({
-          title: i18next.t('common.notification.ruleMode')
-        }).show()
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
+        try {
+          await applyCoreConfigPatch({ mode: 'rule' })
+          new Notification({
+            title: i18next.t('common.notification.ruleMode')
+          }).show()
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          mainWindow?.webContents.send('groupsUpdated')
+        } catch {
+          // ignore
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+        }
       })
     }
     case 'globalModeShortcut': {
       return globalShortcut.register(newShortcut, async () => {
-        await patchControledMihomoConfig({ mode: 'global' })
-        await patchMihomoConfig({ mode: 'global' })
-        new Notification({
-          title: i18next.t('common.notification.globalMode')
-        }).show()
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
+        try {
+          await applyCoreConfigPatch({ mode: 'global' })
+          new Notification({
+            title: i18next.t('common.notification.globalMode')
+          }).show()
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          mainWindow?.webContents.send('groupsUpdated')
+        } catch {
+          // ignore
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+        }
       })
     }
     case 'directModeShortcut': {
       return globalShortcut.register(newShortcut, async () => {
-        await patchControledMihomoConfig({ mode: 'direct' })
-        await patchMihomoConfig({ mode: 'direct' })
-        new Notification({
-          title: i18next.t('common.notification.directMode')
-        }).show()
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        ipcMain.emit('updateTrayMenu')
+        try {
+          await applyCoreConfigPatch({ mode: 'direct' })
+          new Notification({
+            title: i18next.t('common.notification.directMode')
+          }).show()
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          mainWindow?.webContents.send('groupsUpdated')
+        } catch {
+          // ignore
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+        }
       })
     }
     case 'quitWithoutCoreShortcut': {

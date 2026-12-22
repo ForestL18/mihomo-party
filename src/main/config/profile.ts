@@ -1,9 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { getControledMihomoConfig } from './controledMihomo'
 import { mihomoProfileWorkDir, mihomoWorkDir, profileConfigPath, profilePath } from '../utils/dirs'
 import { addProfileUpdater, removeProfileUpdater } from '../core/profileUpdater'
-import { readFile, rm, writeFile } from 'fs/promises'
-import { hasRunningCore, restartCore } from '../core/manager'
-import { generateProfile } from '../core/factory'
+import { readFile, rename, rm, writeFile } from 'fs/promises'
+import { restartCore } from '../core/manager'
 import { getAppConfig } from './app'
 import { existsSync } from 'fs'
 import axios, { type AxiosResponse } from 'axios'
@@ -13,6 +13,17 @@ import { ensureBackendPort } from '../resolve/server'
 import { join } from 'path'
 
 let profileConfig: IProfileConfig // profile.yaml
+
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const temp = `${file}.${randomUUID()}`
+  try {
+    await writeFile(temp, content, 'utf-8')
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
 
 export async function getProfileConfig(force = false): Promise<IProfileConfig> {
   if (force || !profileConfig) {
@@ -33,7 +44,7 @@ function commit(action: () => Promise<void>): Promise<void> {
 }
 
 async function saveConfig(config: IProfileConfig): Promise<void> {
-  await writeFile(profileConfigPath(), yaml.stringify(config), 'utf-8')
+  await writeAtomic(profileConfigPath(), yaml.stringify(config))
   profileConfig = config
 }
 
@@ -58,23 +69,18 @@ export async function getProfileItem(id: string | undefined): Promise<IProfileIt
   return items.find((item) => item.id === id)
 }
 
-async function applyProfile(rollback: () => Promise<void>): Promise<void> {
-  const wasRunning = hasRunningCore()
-  try {
-    await restartCore({ throwOnError: true })
-  } catch (error) {
-    await rollback()
-    // Validation writes work/config.yaml before checking it. Restore the
-    // runtime view as well, without killing a core that is still healthy.
-    if (wasRunning && !hasRunningCore()) await restartCore({ throwOnError: true })
-    else await generateProfile()
-    throw error
-  }
+async function applyProfile(
+  mutate: () => Promise<void>,
+  rollback: () => Promise<void>
+): Promise<void> {
+  await restartCore({ throwOnError: true, beforeRestart: mutate, rollback })
 }
 
 async function switchProfile(config: IProfileConfig, id?: string): Promise<void> {
-  await saveConfig({ ...config, current: id })
-  await applyProfile(() => saveConfig(config))
+  await applyProfile(
+    () => saveConfig({ ...config, current: id }),
+    () => saveConfig(config)
+  )
 }
 
 export function changeCurrentProfile(id: string): Promise<void> {
@@ -95,13 +101,17 @@ export function updateProfileItem(item: IProfileItem): Promise<void> {
     if (index === -1) throw new Error('Profile not found')
     const oldOverrides = items[index].override ?? []
     items[index] = item
-    await saveConfig({ ...config, items })
     // Only the selected profile's override list affects the running configuration.
     if (
       item.id === config.current &&
       JSON.stringify(oldOverrides) !== JSON.stringify(item.override ?? [])
     ) {
-      await applyProfile(() => saveConfig(config))
+      await applyProfile(
+        () => saveConfig({ ...config, items }),
+        () => saveConfig(config)
+      )
+    } else {
+      await saveConfig({ ...config, items })
     }
     await addProfileUpdater(item)
   })
@@ -137,8 +147,14 @@ export function removeProfileItem(id: string): Promise<void> {
     const config = await getProfileConfig()
     const items = config.items.filter((item) => item.id !== id)
     const selected = config.current === id
-    await saveConfig({ items, current: selected ? items[0]?.id : config.current })
-    if (selected) await applyProfile(() => saveConfig(config))
+    if (selected) {
+      await applyProfile(
+        () => saveConfig({ items, current: items[0]?.id }),
+        () => saveConfig(config)
+      )
+    } else {
+      await saveConfig({ items, current: config.current })
+    }
     removeProfileUpdater(id)
     await rm(profilePath(id), { force: true })
     await rm(mihomoProfileWorkDir(id), { recursive: true, force: true })
@@ -256,11 +272,13 @@ async function saveContent(id: string, content: string): Promise<void> {
   const file = profilePath(id)
   const previous = existsSync(file) ? await readFile(file, 'utf8') : undefined
   if (content === previous) return
-  await writeFile(file, content, 'utf8')
   if ((await getProfileConfig()).current === id) {
-    await applyProfile(() =>
-      previous === undefined ? rm(file, { force: true }) : writeFile(file, previous, 'utf8')
+    await applyProfile(
+      () => writeAtomic(file, content),
+      () => (previous === undefined ? rm(file, { force: true }) : writeAtomic(file, previous))
     )
+  } else {
+    await writeAtomic(file, content)
   }
 }
 

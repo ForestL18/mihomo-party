@@ -25,15 +25,25 @@ try {
 } catch [ArgumentException] { exit 0 }
 # A stale PID may have been reused by a protected system process. Reject
 # unrelated names before requesting any access to the process itself.
-if ((ConvertFrom-Json $env:PARTY_PROCESS_NAMES) -notcontains $p.ProcessName) { exit 0 }
-$null = $p.Handle
-if ($p.HasExited) { exit 0 }
-$exe = $p.MainModule.FileName
-$stamp = $p.StartTime.ToFileTimeUtc().ToString()
+try {
+  if ((ConvertFrom-Json $env:PARTY_PROCESS_NAMES) -notcontains $p.ProcessName) { exit 0 }
+  $null = $p.Handle
+  if ($p.HasExited) { exit 0 }
+  $exe = $p.MainModule.FileName
+  $stamp = $p.StartTime.ToFileTimeUtc().ToString()
+} catch {
+  try { if ($p.HasExited) { exit 0 } } catch { exit 0 }
+  throw
+}
 if (!$exe) { throw 'Cannot identify process' }
 if ($stamp -ceq $env:PARTY_PROCESS_STAMP -and
     [string]::Equals($exe, $env:PARTY_PROCESS_PATH, [StringComparison]::OrdinalIgnoreCase)) {
-  $p.Kill()
+  try {
+    $p.Kill()
+  } catch {
+    try { if ($p.HasExited) { exit 0 } } catch { exit 0 }
+    throw
+  }
   if (!$p.WaitForExit(4000)) { throw 'Process did not exit' }
 } else {
   @{ executable = $exe; stamp = $stamp } | ConvertTo-Json -Compress

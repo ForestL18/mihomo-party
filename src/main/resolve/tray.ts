@@ -9,17 +9,12 @@ import {
 import icoIcon from '../../../resources/icon.ico?asset'
 import pngIcon from '../../../resources/icon.png?asset'
 import templateIcon from '../../../resources/iconTemplate.png?asset'
-import {
-  mihomoChangeProxy,
-  mihomoCloseAllConnections,
-  mihomoGroups,
-  patchMihomoConfig
-} from '../core/mihomoApi'
+import { mihomoChangeProxy, mihomoCloseAllConnections, mihomoGroups } from '../core/mihomoApi'
 import { mainWindow, showMainWindow, triggerMainWindow } from '..'
 import { app, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { dataDir, logDir, mihomoCoreDir, mihomoWorkDir } from '../utils/dirs'
 import { triggerSysProxy } from '../sys/sysproxy'
-import { quitWithoutCore, restartCore } from '../core/manager'
+import { applyCoreConfigPatch, quitWithoutCore, restartCore } from '../core/manager'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import { t } from 'i18next'
 
@@ -111,11 +106,15 @@ export const buildContextMenu = async (): Promise<Menu> => {
       type: 'radio',
       checked: mode === 'rule',
       click: async (): Promise<void> => {
-        await patchControledMihomoConfig({ mode: 'rule' })
-        await patchMihomoConfig({ mode: 'rule' })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        mainWindow?.webContents.send('groupsUpdated')
-        ipcMain.emit('updateTrayMenu')
+        try {
+          await applyCoreConfigPatch({ mode: 'rule' })
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          mainWindow?.webContents.send('groupsUpdated')
+        } catch {
+          // ignore
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+        }
       }
     },
     {
@@ -125,11 +124,15 @@ export const buildContextMenu = async (): Promise<Menu> => {
       type: 'radio',
       checked: mode === 'global',
       click: async (): Promise<void> => {
-        await patchControledMihomoConfig({ mode: 'global' })
-        await patchMihomoConfig({ mode: 'global' })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        mainWindow?.webContents.send('groupsUpdated')
-        ipcMain.emit('updateTrayMenu')
+        try {
+          await applyCoreConfigPatch({ mode: 'global' })
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          mainWindow?.webContents.send('groupsUpdated')
+        } catch {
+          // ignore
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+        }
       }
     },
     {
@@ -139,11 +142,15 @@ export const buildContextMenu = async (): Promise<Menu> => {
       type: 'radio',
       checked: mode === 'direct',
       click: async (): Promise<void> => {
-        await patchControledMihomoConfig({ mode: 'direct' })
-        await patchMihomoConfig({ mode: 'direct' })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        mainWindow?.webContents.send('groupsUpdated')
-        ipcMain.emit('updateTrayMenu')
+        try {
+          await applyCoreConfigPatch({ mode: 'direct' })
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          mainWindow?.webContents.send('groupsUpdated')
+        } catch {
+          // ignore
+        } finally {
+          ipcMain.emit('updateTrayMenu')
+        }
       }
     },
     { type: 'separator' },
@@ -174,14 +181,16 @@ export const buildContextMenu = async (): Promise<Menu> => {
       click: async (item): Promise<void> => {
         const enable = item.checked
         try {
-          if (enable) {
-            await patchControledMihomoConfig({ tun: { enable }, dns: { enable: true } })
-          } else {
-            await patchControledMihomoConfig({ tun: { enable } })
-          }
-          mainWindow?.webContents.send('controledMihomoConfigUpdated')
-          floatingWindow?.webContents.send('controledMihomoConfigUpdated')
-          await restartCore()
+          await restartCore({
+            beforeRestart: async () => {
+              await patchControledMihomoConfig(
+                enable ? { tun: { enable }, dns: { enable: true } } : { tun: { enable } },
+                { skipGenerate: true }
+              )
+              mainWindow?.webContents.send('controledMihomoConfigUpdated')
+              floatingWindow?.webContents.send('controledMihomoConfigUpdated')
+            }
+          })
         } catch {
           // ignore
         } finally {

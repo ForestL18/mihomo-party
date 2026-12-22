@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 
 const services = `
   const state=()=>globalThis.managerFixture
-  export const hasNativeHelper=()=>true
+  export const hasNativeHelper=()=>state().hasHelper ?? true
   export const launchLightTray=async()=>{
     state().tray++
     await state().handoff?.()
@@ -20,7 +20,8 @@ const services = `
     if(state().denyRelease) throw new Error('release refused')
     state().armed=false
   }
-  export const exited=()=>false
+  export const exited=(pid)=>state().exited ? state().exited(pid) : false
+  export const isOwnedCoreAlive=async(core)=>state().isOwnedCoreAlive ? state().isOwnedCoreAlive(core) : !exited(core.pid)
   export const takeOverCore=async prepare=>{
     if(state().resume){
       await prepare(state().resume.controllerId)
@@ -41,31 +42,89 @@ const services = `
   export const logPath=()=>dataDir()+'/test.log'
   export const mihomoCoreDir=()=>'.', mihomoCorePath=dataDir, mihomoTestDir=dataDir,
     mihomoProfileWorkDir=dataDir, mihomoWorkConfigPath=dataDir, mihomoWorkDir=dataDir
-  export const generateProfile=async()=>state().generate?.(), restoreRuntimeConfig=async()=>{}
+  export const generateProfile=async()=>{
+    state().generated++
+    await state().generate?.()
+  }
+  export const stageProfile=async()=>{
+    await state().generate?.()
+    return {
+      temp: dataDir() + '/staged.yaml',
+      target: dataDir() + '/config.yaml',
+      profile: {},
+      current: 'default',
+      diffWorkDir: false,
+      workDir: dataDir(),
+      logLevel: 'info',
+      tun: state().controled?.tun
+    }
+  }
+  export const discardStagedProfile=async()=>{ state().discarded++ }
+  export const withRuntimePublish=async(_staged, op)=>{
+    state().published++
+    return await op()
+  }
+  export const restoreRuntimeConfig=async()=>{}
   export const getAppConfig=async()=>state().config
-  export const getControledMihomoConfig=async()=>({})
+  export const getControledMihomoConfig=async()=>state().controled ?? {}
   export const getProfileConfig=async()=>({})
-  export const patchAppConfig=async()=>{}, patchControledMihomoConfig=async()=>{}
+  export const patchAppConfig=async(patch)=>{
+    Object.assign(state().config, patch)
+  }
+  export const patchControledMihomoConfig=async(patch)=>{
+    state().controledPatches.push(patch)
+    Object.assign(state().controled, patch)
+  }
+  export const flushAppConfig=async()=>{ await state().flush?.('app') }
+  export const flushControledMihomoConfig=async()=>{ await state().flush?.('controled') }
+  export const flushOverrideConfig=async()=>{ await state().flush?.('override') }
+  export const flushSysProxy=async()=>{ await state().flush?.('sysproxy') }
   export const app={isPackaged:true, exit:()=>state().quits++}
-  export const dialog={showErrorBox:(_,message)=>state().dialogs.push(message)},ipcMain={},net={}
+  export const dialog={showErrorBox:(_,message)=>state().dialogs.push(message)}
+  export const ipcMain={emit(){}}
+  export const net={isOnline:()=>state().online ?? true}
   export const getAxios=async()=>({get:async()=>({version:'1'})})
-  export const setStreamCore=()=>{},patchMihomoConfig=async()=>{}
+  export const setStreamCore=()=>{}
+  export const mihomoUpgrade=async()=>state().upgrade ? state().upgrade() : undefined
+  export const patchMihomoConfig=async(patch)=>{
+    if(state().patchRuntime) return await state().patchRuntime(patch)
+    state().runtimePatches.push(patch)
+  }
   export const uploadRuntimeConfig=async()=>{},startMonitor=async()=>state().monitor?.()
   export const stopMonitor=async()=>state().monitorStopped=true
   export const mainWindow=null
-  export default {t:key=>key, watch:()=>({on:()=>{}})}
+  export default {
+    t:key=>key,
+    watch:()=>({
+      on:(event, handler)=>{
+        if(event==='unlinkDir') globalThis.managerWatchers?.push(handler)
+      }
+    })
+  }
 `
 const childProcess = `
   import {EventEmitter} from 'node:events'
   export class ChildProcess extends EventEmitter {}
-  export const exec=()=>{}
-  export const execFile=(_exe,_args,_opts,cb)=>cb(null,'')
+  export const exec=(cmd, cb)=>{
+    const s = globalThis.managerFixture
+    if(s?.exec) return s.exec(cmd, cb)
+    cb(null, { stdout: '', stderr: '' })
+  }
+  export const execFile=(_exe,args,_opts,cb)=>{
+    const s = globalThis.managerFixture
+    if(s?.checkProfile) return s.checkProfile(args, cb)
+    cb(null,'')
+  }
   export const spawn=(_exe,args,opts)=>{
+    const s = globalThis.managerFixture
     const proc=Object.assign(new ChildProcess(),{
       pid:process.pid, exitCode:null, signalCode:null, args,opts, unref(){},
-      kill(){setImmediate(()=>{this.exitCode=0;this.emit('exit',0,null)})}
+      kill(sig){
+        if(s.onKill) return s.onKill(this, sig)
+        setImmediate(()=>{this.exitCode=0;this.emit('exit',0,null)})
+      }
     })
-    globalThis.managerFixture.children.push(proc)
+    s.children.push(proc)
     return proc
   }
 `
@@ -93,25 +152,36 @@ let manager
 let instance = 0
 
 async function fixture(t) {
+  globalThis.managerWatchers = []
   // A successful shutdown is terminal. Each test represents a new Electron process.
   manager = await import('../src/main/core/manager.ts?' + ++instance)
   const dir = await mkdtemp(join(tmpdir(), 'party-manager-'))
   const s = (globalThis.managerFixture = {
     dir,
     config: { nativeLightMode: true },
+    controled: {},
+    controledPatches: [],
+    runtimePatches: [],
+    watchers: globalThis.managerWatchers,
     tray: 0,
     quits: 0,
     dialogs: [],
     children: [],
     stopped: 0,
-    forgotten: 0
+    forgotten: 0,
+    generated: 0,
+    published: 0,
+    discarded: 0
   })
   t.after(async () => {
     s.denyStop = false
     s.denyRelease = false
-    await manager.stopCore()
+    s.onKill = undefined
+    s.online = true
+    await manager.stopCore().catch(() => {})
     await rm(dir, { recursive: true, force: true, maxRetries: 5 })
     delete globalThis.managerFixture
+    delete globalThis.managerWatchers
   })
   return s
 }
@@ -259,3 +329,233 @@ for (const step of ['handoff', 'monitor']) {
     assert(!state.armed)
   })
 }
+
+test('upgradeCore serializes against restartCore and ignores duplicate meta-update events', async (t) => {
+  const state = await fixture(t)
+  // An early unlinkDir before ownershipChecked must not error or launch a core.
+  state.watchers[0]()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(state.children.length, 0)
+  assert.deepEqual(state.dialogs, [])
+
+  await manager.startOrResumeCore()
+  assert.equal(state.children.length, 1)
+
+  const entered = Promise.withResolvers()
+  const finishUpgrade = Promise.withResolvers()
+  state.upgrade = async () => {
+    entered.resolve()
+    await finishUpgrade.promise
+    // Mihomo removes meta-update right before responding.
+    state.watchers[0]()
+  }
+  const upgrade = manager.upgradeCore()
+  await entered.promise
+  const queuedRestart = manager.restartCore()
+  // Neither stop nor a new spawn can happen while POST /upgrade is still running.
+  assert.equal(state.children.length, 1)
+  assert.equal(state.children[0].exitCode, null)
+  finishUpgrade.resolve()
+  await Promise.all([upgrade, queuedRestart])
+  // Exactly one restart for upgrade + one for queuedRestart (not a third from unlinkDir).
+  assert.equal(state.children.length, 3)
+  assert.deepEqual(state.dialogs, [])
+})
+
+test('upgradeCore leaves core running on latest-version error but restarts if meta-update was removed', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  assert.equal(state.children.length, 1)
+  state.upgrade = async () => {
+    throw new Error('already using latest version')
+  }
+  await assert.rejects(manager.upgradeCore(), /already using latest version/)
+  assert.equal(state.children.length, 1)
+  assert.equal(state.children[0].exitCode, null)
+
+  state.upgrade = async () => {
+    state.watchers[0]()
+    throw new Error('socket hang up')
+  }
+  await manager.upgradeCore()
+  assert.equal(state.children.length, 2)
+  assert.equal(state.children[0].exitCode, 0)
+  assert.equal(state.children[1].exitCode, null)
+})
+
+test('late meta-update unlinkDir does not restart a core already recovered after exit', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  const first = state.children[0]
+  // Core exits and triggers recovery; unlinkDir arrives for the old generation right after.
+  first.exitCode = 0
+  first.emit('exit', 0, null)
+  state.watchers[0]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(state.children.length, 2)
+  assert.equal(state.children[1].exitCode, null)
+})
+
+test('applyCoreConfigPatch serializes hot patches in FIFO order and behind restartCore', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  const order = []
+  const pause = pauseAt(state, 'generate')
+  const restarting = manager.restartCore()
+  await pause.entered
+  state.patchRuntime = async (patch) => {
+    order.push('start:' + patch.mode)
+    await new Promise((resolve) => setTimeout(resolve, patch.mode === 'direct' ? 20 : 5))
+    order.push('end:' + patch.mode)
+  }
+  const p1 = manager.applyCoreConfigPatch({ mode: 'direct' })
+  const p2 = manager.applyCoreConfigPatch({ mode: 'rule' })
+  pause.resume()
+  await Promise.all([restarting, p1, p2])
+  assert.deepEqual(order, ['start:direct', 'end:direct', 'start:rule', 'end:rule'])
+  assert.equal(state.controled.mode, 'rule')
+})
+
+test('failed checkProfile discards staged file without publishing and rolls back before queued restarts', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  assert.equal(state.published, 1)
+  let selected = 'good'
+  const seen = []
+  state.checkProfile = (_args, cb) => {
+    seen.push(selected)
+    if (selected === 'bad') return cb(new Error('invalid config'))
+    cb(null, '')
+  }
+  const failedSwitch = manager.restartCore({
+    throwOnError: true,
+    beforeRestart: async () => {
+      selected = 'bad'
+    },
+    rollback: async () => {
+      selected = 'good'
+    }
+  })
+  const queuedRestart = manager.restartCore({ throwOnError: true })
+  await assert.rejects(failedSwitch, /invalid config/)
+  await queuedRestart
+  assert.deepEqual(seen, ['bad', 'good'])
+  assert.equal(state.discarded, 1)
+  assert.equal(state.published, 2)
+})
+
+test('a delayed exit after a stopCurrent timeout cannot resurrect the core', async (t) => {
+  const state = await fixture(t)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new Error('stop timeout')), 20)
+    return controller.signal
+  })
+
+  await manager.startOrResumeCore()
+  const proc = state.children[0]
+  state.onKill = () => {
+    // Ignore SIGINT initially; exit arrives after the timeout expires.
+  }
+  await assert.rejects(manager.stopCore())
+  proc.exitCode = 0
+  proc.emit('exit', 0, null)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(state.children.length, 1)
+})
+
+test('overlapping stopCore calls keep closing set if the first stop fails', async (t) => {
+  const state = await fixture(t)
+  state.resume = { pid: 1234, controllerId: 'c'.repeat(32) }
+  await manager.startOrResumeCore()
+  const pause = pauseAt(state, 'generate')
+  const firstRestart = manager.restartCore()
+  await pause.entered
+  state.denyStop = true
+  const stop1 = manager.stopCore()
+  const blockedRestart = manager.restartCore({ throwOnError: true })
+  const stop2 = manager.stopCore()
+  pause.resume()
+  await firstRestart
+  await assert.rejects(stop1, /stop refused/)
+  await assert.rejects(blockedRestart, /Core is shutting down/)
+  await assert.rejects(stop2, /stop refused/)
+  assert.equal(state.children.length, 0)
+})
+
+test('quitWithoutCore does not abort an earlier queued restart when light mode is blocked and flushes pending writes', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.config.sysProxy = { mode: 'auto', enable: true }
+  const pause = pauseAt(state, 'generate')
+  const queued = manager.restartCore({ throwOnError: true })
+  await pause.entered
+  const light = manager.quitWithoutCore()
+  pause.resume()
+  await Promise.all([queued, light])
+  assert.equal(state.children.length, 2)
+  assert.equal(state.quits, 0)
+  assert.deepEqual(state.dialogs, ['Error: settings.lightDependencies'])
+
+  // When allowed, quitWithoutCore flushes pending config and sysproxy queues before exiting.
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
+  const flushed = []
+  state.flush = async (name) => {
+    flushed.push(name)
+  }
+  await manager.quitWithoutCore()
+  assert.deepEqual(flushed, ['app', 'controled', 'override', 'sysproxy'])
+  assert.equal(state.quits, 1)
+})
+
+test('watchdog recovers a resumed core when PID is reused with a different stamp', async (t) => {
+  const state = await fixture(t)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  state.resume = { pid: 1234, stamp: 'a'.repeat(16), controllerId: 'd'.repeat(32) }
+  let alive = true
+  state.isOwnedCoreAlive = async () => alive
+  await manager.startOrResumeCore()
+  assert.equal(state.children.length, 0)
+  t.mock.timers.tick(5000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(state.children.length, 0)
+  alive = false
+  t.mock.timers.tick(5000)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(state.children.length, 1)
+})
+
+test('macOS offline DNS timers cancel each other across stop and restart', async (t) => {
+  const state = await fixture(t)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  const commands = []
+  state.exec = (cmd, cb) => {
+    commands.push(cmd)
+    if (cmd.includes('route -n')) return cb(null, { stdout: 'interface: en0\n' })
+    if (cmd.includes('-listnetworkserviceorder'))
+      return cb(null, { stdout: '(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n' })
+    if (cmd.includes('-getdnsservers')) return cb(null, { stdout: '1.1.1.1\n' })
+    cb(null, { stdout: '' })
+  }
+
+  state.online = false
+  state.controled = { tun: { enable: true } }
+  await manager.startOrResumeCore()
+  // Stop core before going online: pending setPublicDNSTimer must be cancelled.
+  await manager.stopCore()
+  state.online = true
+  t.mock.timers.tick(6000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(
+    commands.some((cmd) => cmd.includes('223.5.5.5')),
+    false
+  )
+})

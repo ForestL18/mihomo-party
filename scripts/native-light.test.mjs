@@ -259,3 +259,13 @@ test('missing session blocks an orphan on a private pipe without affecting other
   }
   assert.deepEqual(state.calls, [])
 })
+
+test('isOwnedCoreAlive detects PID reuse when the process creation stamp changes', async (t) => {
+  const { state, owner } = await fixture(t)
+  await writeFile(join(state.dir, 'mihomo-helper.exe'), '')
+  assert.equal(await light.isOwnedCoreAlive(owner), true)
+  state.stamp = 'f'.repeat(16)
+  assert.equal(await light.isOwnedCoreAlive(owner), false)
+  state.inspectError = Object.assign(new Error('missing'), { code: 7 })
+  assert.equal(await light.isOwnedCoreAlive(owner), false)
+})

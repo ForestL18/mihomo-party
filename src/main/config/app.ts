@@ -1,10 +1,32 @@
-import { readFile, writeFile } from 'fs/promises'
+import { randomUUID } from 'node:crypto'
+import { readFile, rename, rm, writeFile } from 'fs/promises'
 import { appConfigPath } from '../utils/dirs'
 import yaml from 'yaml'
 import { deepMerge } from '../utils/merge'
 import { defaultConfig } from '../utils/template'
 
 let appConfig: IAppConfig // config.yaml
+let pendingAppWrite = Promise.resolve()
+
+function commitApp<T>(action: () => Promise<T>): Promise<T> {
+  const result = pendingAppWrite.then(action)
+  pendingAppWrite = result.then(
+    () => {},
+    () => {}
+  )
+  return result
+}
+
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const temp = `${file}.${randomUUID()}`
+  try {
+    await writeFile(temp, content, 'utf-8')
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
 
 export async function getAppConfig(force = false): Promise<IAppConfig> {
   if (force || !appConfig) {
@@ -15,10 +37,18 @@ export async function getAppConfig(force = false): Promise<IAppConfig> {
   return appConfig
 }
 
-export async function patchAppConfig(patch: Partial<IAppConfig>): Promise<void> {
-  if (patch.nameserverPolicy) {
-    appConfig.nameserverPolicy = patch.nameserverPolicy
-  }
-  appConfig = deepMerge(appConfig, patch)
-  await writeFile(appConfigPath(), yaml.stringify(appConfig))
+export function patchAppConfig(patch: Partial<IAppConfig>): Promise<void> {
+  return commitApp(async () => {
+    const current = structuredClone(await getAppConfig())
+    if (patch.nameserverPolicy) {
+      current.nameserverPolicy = patch.nameserverPolicy
+    }
+    const next = deepMerge(current, patch)
+    await writeAtomic(appConfigPath(), yaml.stringify(next))
+    appConfig = next
+  })
+}
+
+export function flushAppConfig(): Promise<void> {
+  return pendingAppWrite
 }

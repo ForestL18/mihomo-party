@@ -8,6 +8,13 @@ export function removeProfileUpdater(id: string): void {
   jobs.delete(id)
 }
 
+export function clearProfileUpdaters(): void {
+  for (const job of jobs.values()) {
+    clearTimeout(job.timer)
+  }
+  jobs.clear()
+}
+
 async function schedule(item: IProfileItem, immediate: boolean): Promise<void> {
   const { id, interval = 0 } = item
   removeProfileUpdater(id)

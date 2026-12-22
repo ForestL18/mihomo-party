@@ -1,5 +1,6 @@
 import {
   hasNativeHelper,
+  isOwnedCoreAlive,
   launchLightTray,
   releaseLightTray,
   stopAttachedCore,
@@ -23,26 +24,26 @@ import {
 } from './readiness'
 import { memoryEnvironment, needsBackgroundServices } from '../utils/memory-policy'
 import { ChildProcess, exec, execFile, spawn } from 'child_process'
+import { dataDir, logPath, mihomoCoreDir, mihomoCorePath, mihomoTestDir } from '../utils/dirs'
 import {
-  dataDir,
-  logPath,
-  mihomoCoreDir,
-  mihomoCorePath,
-  mihomoProfileWorkDir,
-  mihomoTestDir,
-  mihomoWorkConfigPath,
-  mihomoWorkDir
-} from '../utils/dirs'
-import { generateProfile, restoreRuntimeConfig } from './factory'
+  discardStagedProfile,
+  generateProfile,
+  restoreRuntimeConfig,
+  stageProfile,
+  withRuntimePublish
+} from './factory'
 import {
+  flushAppConfig,
+  flushControledMihomoConfig,
+  flushOverrideConfig,
   getAppConfig,
   getControledMihomoConfig,
-  getProfileConfig,
   patchAppConfig,
   patchControledMihomoConfig
 } from '../config'
 import { app, dialog, ipcMain, net } from 'electron'
-import { getAxios, setStreamCore } from './mihomoApi'
+import { getAxios, mihomoUpgrade, patchMihomoConfig, setStreamCore } from './mihomoApi'
+import { flushSysProxy } from '../sys/sysproxy'
 import chokidar from 'chokidar'
 import { rm, writeFile } from 'fs/promises'
 import { promisify } from 'util'
@@ -61,14 +62,21 @@ const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix
 
 let setPublicDNSTimer: NodeJS.Timeout | null = null
 let recoverDNSTimer: NodeJS.Timeout | null = null
+let dnsIntent: 'public' | 'recover' | null = null
 let child: ChildProcess | undefined
 let detachedRecord: string | undefined
 let owner: OwnedCore | undefined
 let watchdog: NodeJS.Timeout | undefined
 let handingOff = false
+let handoffQueued = false
 let closing = false
+let pendingStops = 0
 let ownershipChecked = false
+let upgrading = false
+let upgradeDirRemoved = false
+let coreGeneration = 0
 let pending = Promise.resolve()
+const stoppingChildren = new WeakSet<ChildProcess>()
 
 // A delayed close from an old process must never restart its replacement.
 function exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -89,9 +97,14 @@ function log(message: string): void {
 }
 
 chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {}).on('unlinkDir', () => {
+  if (upgrading) {
+    upgradeDirRemoved = true
+    return
+  }
+  const generation = coreGeneration
   void exclusive(async () => {
-    if (closing || handingOff) return
-    // Kill the old core before generateProfile()/checkProfile() so it cannot
+    if (closing || handingOff || !ownershipChecked || coreGeneration !== generation) return
+    // Kill the old core before staging/checkProfile() so it cannot
     // self-restart a detached console window during the upgrade handoff.
     await stopCurrent()
     await startCore()
@@ -135,9 +148,20 @@ export function startOrResumeCore(): Promise<boolean> {
       return false
     }
     owner = recovered
+    coreGeneration++
     setStreamCore(logLevel ?? 'info')
+    let checking = false
     watchdog = setInterval(() => {
-      if (exited(recovered.pid)) recoverIfCurrent(() => owner === recovered)
+      if (checking) return
+      checking = true
+      void isOwnedCoreAlive(recovered)
+        .then((alive) => {
+          if (!alive) recoverIfCurrent(() => owner === recovered)
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false
+        })
     }, 5000)
     return true
   })
@@ -154,7 +178,6 @@ async function startCore(detached = false): Promise<void> {
   const {
     core = 'mihomo',
     autoSetDNS = true,
-    diffWorkDir = false,
     coreMemoryMiB,
     nativeLightMode,
     mihomoCpuPriority = 'PRIORITY_NORMAL',
@@ -165,142 +188,174 @@ async function startCore(detached = false): Promise<void> {
     skipSafePathCheck = false,
     safePaths = ''
   } = await getAppConfig()
-  const { 'log-level': logLevel } = await getControledMihomoConfig()
-  const { current } = await getProfileConfig()
-  const { tun } = await getControledMihomoConfig()
   const corePath = mihomoCorePath(core)
-  await generateProfile()
-  checkNotClosing()
-  await checkProfile()
-  checkNotClosing()
-  await stopCurrent()
-  checkNotClosing()
-  const pidFile = path.join(dataDir(), 'core.pid')
-  await stopRecordedProcess(pidFile, [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')])
-  try {
-    const endpoints =
-      mihomoIpcPath !== defaultEndpoint ? [defaultEndpoint, mihomoIpcPath] : [defaultEndpoint]
-    for (const endpoint of endpoints) {
-      await assertControllerFree(endpoint)
-    }
-  } catch (error) {
-    if (error instanceof ControllerBusyError)
-      throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
-    throw error
-  }
-  if (tun?.enable && autoSetDNS) {
-    try {
-      await setPublicDNS()
-    } catch (error) {
-      log(`set dns failed, ${error}`)
-    }
-  }
-  const env = {
-    ...memoryEnvironment(coreMemoryMiB),
-    DISABLE_LOOPBACK_DETECTOR: String(disableLoopbackDetector),
-    DISABLE_EMBED_CA: String(disableEmbedCA),
-    DISABLE_SYSTEM_CA: String(disableSystemCA),
-    SKIP_SYSTEM_IPV6_CHECK: String(skipSystemIpv6Check),
-    SKIP_SAFE_PATH_CHECK: String(skipSafePathCheck),
-    SAFE_PATHS: safePaths
-  }
-  // A new random endpoint ties /version to this launch, even if a previous
-  // detached process outlived the desktop application.
+  const staged = await stageProfile()
+  let published = false
+  let reserved = false
   const independent = !detached && !!nativeLightMode && hasNativeHelper()
-  const controllerId = independent ? randomBytes(16).toString('hex') : undefined
-  selectEndpoint(controllerId)
-  const api = await getAxios(true)
-  let fd: number | undefined
-  if (independent) {
-    await reserveIndependentCore()
-    try {
-      fd = openSync(logPath(), 'a')
-    } catch {
-      // Never fall back to a parent-owned pipe for a long-lived child.
-    }
-  }
-  const workDir = diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir()
-  let proc: ChildProcess
   try {
-    // Shutdown can arrive during any of the asynchronous checks above.
-    // No await between this check and spawn. Undo a reservation on cancellation.
     checkNotClosing()
-    proc = spawn(corePath, ['-d', workDir, ctlParam, mihomoIpcPath], {
-      detached: detached || independent,
-      windowsHide: true,
-      stdio: fd !== undefined ? ['ignore', fd, fd] : detached || independent ? 'ignore' : undefined,
-      env
-    })
-  } catch (error) {
-    if (independent) await forgetCore().catch(() => {})
-    throw error
-  } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
-  child = proc
-  proc.on('error', (error) => log(error.message))
-  pipeToLog(proc.stdout, logPath())
-  pipeToLog(proc.stderr, logPath())
-  try {
-    const ready = waitForController(proc, () => api.get('/version', { timeout: 500 }))
-    if (controllerId && proc.pid) {
-      // Wait for both operations before cleanup, including a late disk write.
-      const [record, probe] = await Promise.allSettled([
-        recordIndependentCore(proc.pid, controllerId),
-        ready
-      ])
-      if (record.status === 'rejected') throw record.reason
-      owner = record.value
-      if (probe.status === 'rejected') throw probe.reason
-    } else {
-      await ready
-    }
-    if (!running(proc)) throw new Error('Mihomo exited during startup')
+    await checkProfile(staged.temp, corePath, skipSafePathCheck, safePaths)
     checkNotClosing()
-    if (process.platform === 'win32') {
-      os.setPriority(proc.pid!, os.constants.priority[mihomoCpuPriority])
-    }
-    if (detached) {
-      await saveProcessRecord(pidFile, proc.pid!, corePath)
-      detachedRecord = pidFile
-      if (!running(proc)) throw new Error('Detached Mihomo exited during startup')
-      proc.unref()
-      return
-    }
-    if (!running(proc)) throw new Error('Mihomo exited during startup')
-    proc.once('exit', (code, signal) => {
-      log(`Core closed, code: ${code}, signal: ${signal}`)
-      recoverIfCurrent(() => child === proc)
-    })
-    setStreamCore(logLevel ?? 'info')
-    mainWindow?.webContents.send('groupsUpdated')
-    mainWindow?.webContents.send('rulesUpdated')
-    void uploadRuntimeConfig().catch(() => {})
-  } catch (error) {
-    const incomplete = independent && !owner
     await stopCurrent()
-    if (incomplete) await forgetCore().catch(() => {})
-    if (error instanceof TunPermissionError) {
-      await patchControledMihomoConfig({ tun: { enable: false } })
-      mainWindow?.webContents.send('controledMihomoConfigUpdated')
-      ipcMain.emit('updateTrayMenu')
-      throw new Error(i18next.t('tun.error.tunPermissionDenied'))
+    checkNotClosing()
+    const pidFile = path.join(dataDir(), 'core.pid')
+    await stopRecordedProcess(pidFile, [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')])
+    try {
+      const endpoints =
+        mihomoIpcPath !== defaultEndpoint ? [defaultEndpoint, mihomoIpcPath] : [defaultEndpoint]
+      for (const endpoint of endpoints) {
+        await assertControllerFree(endpoint)
+      }
+    } catch (error) {
+      if (error instanceof ControllerBusyError)
+        throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
+      throw error
     }
-    if (error instanceof ControllerBusyError)
-      throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
-    throw error
+    if (staged.tun?.enable && autoSetDNS) {
+      try {
+        await setPublicDNS()
+      } catch (error) {
+        log(`set dns failed, ${error}`)
+      }
+    }
+    const env = {
+      ...memoryEnvironment(coreMemoryMiB),
+      DISABLE_LOOPBACK_DETECTOR: String(disableLoopbackDetector),
+      DISABLE_EMBED_CA: String(disableEmbedCA),
+      DISABLE_SYSTEM_CA: String(disableSystemCA),
+      SKIP_SYSTEM_IPV6_CHECK: String(skipSystemIpv6Check),
+      SKIP_SAFE_PATH_CHECK: String(skipSafePathCheck),
+      SAFE_PATHS: safePaths
+    }
+    // A new random endpoint ties /version to this launch, even if a previous
+    // detached process outlived the desktop application.
+    const controllerId = independent ? randomBytes(16).toString('hex') : undefined
+    selectEndpoint(controllerId)
+    const api = await getAxios(true)
+    if (independent) {
+      await reserveIndependentCore()
+      reserved = true
+    }
+    let proc!: ChildProcess
+    try {
+      await withRuntimePublish(staged, async () => {
+        published = true
+        let fd: number | undefined
+        if (independent) {
+          try {
+            fd = openSync(logPath(), 'a')
+          } catch {
+            // Never fall back to a parent-owned pipe for a long-lived child.
+          }
+        }
+        try {
+          // Shutdown can arrive during any of the asynchronous checks above.
+          // No await between this check and spawn. Undo a reservation on cancellation.
+          checkNotClosing()
+          proc = spawn(corePath, ['-d', staged.workDir, ctlParam, mihomoIpcPath], {
+            detached: detached || independent,
+            windowsHide: true,
+            stdio:
+              fd !== undefined
+                ? ['ignore', fd, fd]
+                : detached || independent
+                  ? 'ignore'
+                  : undefined,
+            env
+          })
+        } finally {
+          if (fd !== undefined) closeSync(fd)
+        }
+        child = proc
+        proc.on('error', (error) => log(error.message))
+        pipeToLog(proc.stdout, logPath())
+        pipeToLog(proc.stderr, logPath())
+        const ready = waitForController(proc, () => api.get('/version', { timeout: 500 }))
+        if (controllerId && proc.pid) {
+          // Wait for both operations before cleanup, including a late disk write.
+          const [record, probe] = await Promise.allSettled([
+            recordIndependentCore(proc.pid, controllerId),
+            ready
+          ])
+          if (record.status === 'rejected') throw record.reason
+          owner = record.value
+          if (probe.status === 'rejected') throw probe.reason
+        } else {
+          await ready
+        }
+        if (!running(proc)) throw new Error('Mihomo exited during startup')
+        checkNotClosing()
+        if (process.platform === 'win32') {
+          os.setPriority(proc.pid!, os.constants.priority[mihomoCpuPriority])
+        }
+        if (detached) {
+          await saveProcessRecord(pidFile, proc.pid!, corePath)
+          detachedRecord = pidFile
+          if (!running(proc)) throw new Error('Detached Mihomo exited during startup')
+          proc.unref()
+        }
+      })
+      if (detached) {
+        coreGeneration++
+        return
+      }
+      if (!running(proc)) throw new Error('Mihomo exited during startup')
+      coreGeneration++
+      proc.once('exit', (code, signal) => {
+        log(`Core closed, code: ${code}, signal: ${signal}`)
+        if (stoppingChildren.has(proc)) return
+        recoverIfCurrent(() => child === proc)
+      })
+      setStreamCore(staged.logLevel ?? 'info')
+      mainWindow?.webContents.send('groupsUpdated')
+      mainWindow?.webContents.send('rulesUpdated')
+      void uploadRuntimeConfig().catch(() => {})
+    } catch (error) {
+      const incomplete = reserved && !owner
+      await stopCurrent()
+      if (incomplete) await forgetCore().catch(() => {})
+      if (error instanceof TunPermissionError) {
+        await patchControledMihomoConfig({ tun: { enable: false } })
+        mainWindow?.webContents.send('controledMihomoConfigUpdated')
+        ipcMain.emit('updateTrayMenu')
+        throw new Error(i18next.t('tun.error.tunPermissionDenied'))
+      }
+      if (error instanceof ControllerBusyError)
+        throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
+      throw error
+    }
+  } finally {
+    if (!published) await discardStagedProfile(staged)
   }
 }
 
 async function stopCurrent(): Promise<void> {
+  clearDNSTimers()
   // A committed Helper would relaunch Party on core exit. Disarm it first.
   if (owner) await releaseLightTray(owner)
   // Keep the handle, watchdog and recovery record until the stop is confirmed.
   // A failed stop must be retryable and cannot authorize a second launch.
   if (child) {
     if (running(child)) {
+      stoppingChildren.add(child)
       child.kill('SIGINT')
-      if (running(child)) await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+      if (running(child)) {
+        if (process.platform === 'win32') {
+          await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+        } else {
+          try {
+            await once(child, 'exit', { signal: AbortSignal.timeout(4000) })
+          } catch {
+            if (running(child)) {
+              child.kill('SIGKILL')
+              if (running(child)) {
+                await once(child, 'exit', { signal: AbortSignal.timeout(1000) })
+              }
+            }
+          }
+        }
+      }
     }
   } else if (owner) {
     await stopAttachedCore(owner)
@@ -310,6 +365,7 @@ async function stopCurrent(): Promise<void> {
   owner = undefined
   clearInterval(watchdog)
   watchdog = undefined
+  coreGeneration++
   setStreamCore(null)
   if (tracked) await forgetCore().catch((error) => log(`Cannot remove stale session: ${error}`))
   if (detachedRecord) {
@@ -326,20 +382,41 @@ async function stopCurrent(): Promise<void> {
 export async function stopCore(): Promise<void> {
   // Final shutdown also covers the interval between stopping the core and
   // clearing the system proxy. Never allow a late callback to start a new core.
+  pendingStops++
   closing = true
   try {
     await exclusive(stopCurrent)
   } catch (error) {
-    closing = false
+    if (pendingStops === 1) closing = false
     throw error
+  } finally {
+    pendingStops--
   }
 }
 
-export async function restartCore(options: { throwOnError?: boolean } = {}): Promise<void> {
+export interface RestartCoreOptions {
+  throwOnError?: boolean
+  beforeRestart?: () => Promise<void>
+  rollback?: () => Promise<void>
+}
+
+export async function restartCore(options: RestartCoreOptions = {}): Promise<void> {
   try {
     await exclusive(async () => {
       if (closing || handingOff) throw new Error('Core is shutting down')
-      await startCore()
+      const wasRunning = hasRunningCore()
+      await options.beforeRestart?.()
+      try {
+        await startCore()
+      } catch (error) {
+        if (options.rollback) {
+          await options.rollback()
+          if (wasRunning && !hasRunningCore() && !closing) {
+            await startCore()
+          }
+        }
+        throw error
+      }
     })
   } catch (error) {
     if (options.throwOnError) throw error
@@ -347,9 +424,48 @@ export async function restartCore(options: { throwOnError?: boolean } = {}): Pro
   }
 }
 
+export function upgradeCore(): Promise<void> {
+  return exclusive(async () => {
+    if (closing || handingOff) throw new Error('Core is shutting down')
+    if (!hasRunningCore()) throw new Error('Core is not running')
+    upgrading = true
+    upgradeDirRemoved = false
+    try {
+      try {
+        await mihomoUpgrade()
+      } catch (error) {
+        if (!upgradeDirRemoved) throw error
+      }
+      if (closing || handingOff) return
+      await stopCurrent()
+      await startCore()
+    } finally {
+      upgrading = false
+      upgradeDirRemoved = false
+    }
+  })
+}
+
+export function patchCoreRuntime(patch: Partial<IMihomoConfig>): Promise<void> {
+  return exclusive(async () => {
+    if (closing || handingOff) throw new Error('Core is shutting down')
+    await patchMihomoConfig(patch)
+    await generateProfile()
+  })
+}
+
+export function applyCoreConfigPatch(patch: Partial<IMihomoConfig>): Promise<void> {
+  return exclusive(async () => {
+    if (closing || handingOff) throw new Error('Core is shutting down')
+    await patchControledMihomoConfig(patch, { skipGenerate: true })
+    await patchMihomoConfig(patch)
+    await generateProfile()
+  })
+}
+
 export async function quitWithoutCore(): Promise<void> {
-  if (handingOff || closing) return
-  handingOff = true
+  if (handoffQueued || handingOff || closing) return
+  handoffQueued = true
   try {
     await exclusive(async () => {
       checkNotClosing()
@@ -361,7 +477,10 @@ export async function quitWithoutCore(): Promise<void> {
       if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
         if (!hasNativeHelper()) throw new Error(i18next.t('settings.nativeLightMissing'))
         if (!owner) throw new Error(i18next.t('common.notification.restartRequired'))
-        await launchLightTray(owner, config.language ?? 'en-US', config.hideNativeTrayIcon)
+      }
+      handingOff = true
+      if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
+        await launchLightTray(owner!, config.language ?? 'en-US', config.hideNativeTrayIcon)
       } else {
         const wasRunning = hasRunningCore()
         try {
@@ -378,40 +497,43 @@ export async function quitWithoutCore(): Promise<void> {
         handingOff = false
         return
       }
+      await Promise.allSettled([
+        flushAppConfig(),
+        flushControledMihomoConfig(),
+        flushOverrideConfig(),
+        flushSysProxy()
+      ])
+      if (closing) {
+        await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
+        handingOff = false
+        return
+      }
       app.exit()
     })
   } catch (error) {
     handingOff = false
     if (!closing) dialog.showErrorBox('Mihomo Party', String(error))
+  } finally {
+    handoffQueued = false
   }
 }
 
-async function checkProfile(): Promise<void> {
-  const {
-    core = 'mihomo',
-    diffWorkDir = false,
-    skipSafePathCheck = false,
-    safePaths = ''
-  } = await getAppConfig()
-  const { current } = await getProfileConfig()
-  const corePath = mihomoCorePath(core)
+async function checkProfile(
+  configPath: string,
+  corePath: string,
+  skipSafePathCheck: boolean,
+  safePaths: string
+): Promise<void> {
   const execFilePromise = promisify(execFile)
   const env = {
     SKIP_SAFE_PATH_CHECK: String(skipSafePathCheck),
     SAFE_PATHS: safePaths
   }
   try {
-    await execFilePromise(
-      corePath,
-      [
-        '-t',
-        '-f',
-        diffWorkDir ? mihomoWorkConfigPath(current) : mihomoWorkConfigPath('work'),
-        '-d',
-        mihomoTestDir()
-      ],
-      { env, timeout: 30_000 }
-    )
+    await execFilePromise(corePath, ['-t', '-f', configPath, '-d', mihomoTestDir()], {
+      env,
+      timeout: 30_000
+    })
   } catch (error) {
     if (error instanceof Error && 'stdout' in error) {
       const { stdout } = error as { stdout: string }
@@ -485,30 +607,55 @@ async function setDNS(dns: string): Promise<void> {
   await execPromise(`networksetup -setdnsservers "${service}" ${dns}`)
 }
 
+function clearDNSTimers(): void {
+  if (setPublicDNSTimer) {
+    clearTimeout(setPublicDNSTimer)
+    setPublicDNSTimer = null
+  }
+  if (recoverDNSTimer) {
+    clearTimeout(recoverDNSTimer)
+    recoverDNSTimer = null
+  }
+}
+
 async function setPublicDNS(): Promise<void> {
   if (process.platform !== 'darwin') return
+  clearDNSTimers()
+  dnsIntent = 'public'
   if (net.isOnline()) {
     const { originDNS } = await getAppConfig()
     if (!originDNS) {
       await getOriginDNS()
       await setDNS('223.5.5.5')
     }
-  } else {
-    if (setPublicDNSTimer) clearTimeout(setPublicDNSTimer)
-    setPublicDNSTimer = setTimeout(() => setPublicDNS(), 5000)
+  } else if (!closing) {
+    setPublicDNSTimer = setTimeout(() => {
+      setPublicDNSTimer = null
+      void exclusive(async () => {
+        if (closing || dnsIntent !== 'public' || !hasRunningCore()) return
+        await setPublicDNS()
+      }).catch((error) => log(`set dns failed, ${error}`))
+    }, 5000)
   }
 }
 
 async function recoverDNS(): Promise<void> {
   if (process.platform !== 'darwin') return
+  clearDNSTimers()
+  dnsIntent = 'recover'
   if (net.isOnline()) {
     const { originDNS } = await getAppConfig()
     if (originDNS) {
       await setDNS(originDNS)
       await patchAppConfig({ originDNS: undefined })
     }
-  } else {
-    if (recoverDNSTimer) clearTimeout(recoverDNSTimer)
-    recoverDNSTimer = setTimeout(() => recoverDNS(), 5000)
+  } else if (!closing) {
+    recoverDNSTimer = setTimeout(() => {
+      recoverDNSTimer = null
+      void exclusive(async () => {
+        if (dnsIntent !== 'recover') return
+        await recoverDNS()
+      }).catch((error) => log(`recover dns failed, ${error}`))
+    }, 5000)
   }
 }

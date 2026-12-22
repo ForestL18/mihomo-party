@@ -123,11 +123,12 @@ export function resetAppConfig(): void {
       'cmd',
       [
         '/C',
-        `"timeout /t 2 /nobreak >nul && rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
+        `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
       ],
       {
         shell: true,
-        detached: true
+        detached: true,
+        windowsHide: true
       }
     ).unref()
   } else {

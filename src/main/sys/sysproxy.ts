@@ -88,6 +88,10 @@ export function triggerSysProxy(enable: boolean): Promise<void> {
   return change
 }
 
+export function flushSysProxy(): Promise<void> {
+  return proxyPending
+}
+
 async function applySysProxy(enable: boolean): Promise<void> {
   if (triggerSysProxyTimer) {
     clearTimeout(triggerSysProxyTimer)

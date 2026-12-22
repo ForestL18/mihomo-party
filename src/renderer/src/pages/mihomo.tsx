@@ -109,9 +109,7 @@ const Mihomo: React.FC = () => {
                   try {
                     setUpgrading(true)
                     await mihomoUpgrade()
-                    setTimeout(() => {
-                      window.dispatchEvent(new Event('mihomo-core-changed'))
-                    }, 2000)
+                    window.dispatchEvent(new Event('mihomo-core-changed'))
                     if (platform !== 'win32') {
                       new Notification(t('mihomo.coreAuthLost'), {
                         body: t('mihomo.coreUpgradeSuccess')

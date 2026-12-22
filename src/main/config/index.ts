@@ -1,5 +1,9 @@
-export { getAppConfig, patchAppConfig } from './app'
-export { getControledMihomoConfig, patchControledMihomoConfig } from './controledMihomo'
+export { getAppConfig, patchAppConfig, flushAppConfig } from './app'
+export {
+  getControledMihomoConfig,
+  patchControledMihomoConfig,
+  flushControledMihomoConfig
+} from './controledMihomo'
 export {
   getProfile,
   getCurrentProfileItem,
@@ -25,5 +29,6 @@ export {
   createOverride,
   getOverride,
   setOverride,
-  updateOverrideItem
+  updateOverrideItem,
+  flushOverrideConfig
 } from './override'
