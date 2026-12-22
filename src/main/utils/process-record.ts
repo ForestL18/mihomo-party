@@ -54,14 +54,21 @@ async function inspectUnix(pid: number): Promise<Identity | undefined> {
   if (process.platform === 'linux') {
     const dir = `/proc/${pid}`
     try {
-      const [executable, stat, boot] = await Promise.all([
-        readlink(join(dir, 'exe')),
+      const [stat, boot] = await Promise.all([
         readFile(join(dir, 'stat'), 'utf8'),
         readFile('/proc/sys/kernel/random/boot_id', 'utf8')
       ])
       // Field 2 (comm) can contain whitespace and closing parentheses.
       const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
       if (!/^\d+$/.test(ticks)) throw new Error('Cannot read process start time')
+      let executable = ''
+      try {
+        executable = await readlink(join(dir, 'exe'))
+      } catch (exeError) {
+        const code = (exeError as NodeJS.ErrnoException).code ?? ''
+        if (code === 'ENOENT' || code === 'ESRCH') return
+        if (code !== 'EACCES' && code !== 'EPERM') throw exeError
+      }
       return { executable, stamp: boot.trim() + ':' + ticks }
     } catch (error) {
       if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return

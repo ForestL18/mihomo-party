@@ -8,6 +8,7 @@ import { platform } from '@renderer/utils/init'
 import { FaNetworkWired } from 'react-icons/fa'
 import { IoMdCloudDownload } from 'react-icons/io'
 import {
+  getAppConfig,
   mihomoUpgrade,
   restartCore,
   startSubStoreBackendServer,
@@ -29,7 +30,6 @@ const Mihomo: React.FC = () => {
   const {
     core = 'mihomo',
     maxLogDays = 7,
-    sysProxy,
     disableLoopbackDetector,
     disableEmbedCA,
     disableSystemCA,
@@ -74,6 +74,43 @@ const Mihomo: React.FC = () => {
   const [skipAuthPrefixesInput, setSkipAuthPrefixesInput] = useState(skipAuthPrefixes)
   const [upgrading, setUpgrading] = useState(false)
   const [lanOpen, setLanOpen] = useState(false)
+
+  React.useEffect(() => {
+    setSafePathsInput(safePaths)
+  }, [safePaths])
+  React.useEffect(() => {
+    setMixedPortInput(mixedPort)
+  }, [mixedPort])
+  React.useEffect(() => {
+    setSocksPortInput(socksPort)
+  }, [socksPort])
+  React.useEffect(() => {
+    setHttpPortInput(httpPort)
+  }, [httpPort])
+  React.useEffect(() => {
+    setRedirPortInput(redirPort)
+  }, [redirPort])
+  React.useEffect(() => {
+    setTproxyPortInput(tproxyPort)
+  }, [tproxyPort])
+  React.useEffect(() => {
+    setExternalControllerInput(externalController)
+  }, [externalController])
+  React.useEffect(() => {
+    setSecretInput(secret)
+  }, [secret])
+  React.useEffect(() => {
+    setLanAllowedIpsInput(lanAllowedIps)
+  }, [lanAllowedIps])
+  React.useEffect(() => {
+    setLanDisallowedIpsInput(lanDisallowedIps)
+  }, [lanDisallowedIps])
+  React.useEffect(() => {
+    setAuthenticationInput(authentication)
+  }, [authentication])
+  React.useEffect(() => {
+    setSkipAuthPrefixesInput(skipAuthPrefixes)
+  }, [skipAuthPrefixes])
 
   const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<void> => {
     await patchControledMihomoConfig(patch)
@@ -157,8 +194,9 @@ const Mihomo: React.FC = () => {
                   onPress={async () => {
                     await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
                     await startSubStoreBackendServer()
-                    if (sysProxy?.enable) {
-                      triggerSysProxy(true)
+                    const latestAppConfig = await getAppConfig()
+                    if (latestAppConfig.sysProxy?.enable) {
+                      await triggerSysProxy(true)
                     }
                   }}
                 >

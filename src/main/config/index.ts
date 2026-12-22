@@ -1,8 +1,9 @@
-export { getAppConfig, patchAppConfig, flushAppConfig } from './app'
+export { getAppConfig, patchAppConfig, flushAppConfig, resetAppConfigCache } from './app'
 export {
   getControledMihomoConfig,
   patchControledMihomoConfig,
-  flushControledMihomoConfig
+  flushControledMihomoConfig,
+  resetControledMihomoConfigCache
 } from './controledMihomo'
 export {
   getProfile,
@@ -18,11 +19,14 @@ export {
   getProfileStr,
   setProfileStr,
   changeCurrentProfile,
-  updateProfileItem
+  updateProfileItem,
+  flushProfileConfig,
+  resetProfileConfigCache
 } from './profile'
 export {
   getOverrideConfig,
   setOverrideConfig,
+  reorderOverrides,
   getOverrideItem,
   addOverrideItem,
   removeOverrideItem,
@@ -30,5 +34,6 @@ export {
   getOverride,
   setOverride,
   updateOverrideItem,
-  flushOverrideConfig
+  flushOverrideConfig,
+  resetOverrideConfigCache
 } from './override'

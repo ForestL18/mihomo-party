@@ -351,3 +351,53 @@ test('valid server hours respect fixed intervals and still support long periods'
   clearProfileUpdaters()
   assert.equal(state.timers.size, 0)
 })
+
+test('clearProfileUpdaters aborts an in-flight initProfileUpdater loop without leaking timers', async (t) => {
+  const state = await fixture(t)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  state.fetch = () => {
+    state.calls++
+    started.resolve()
+    return release.promise
+  }
+
+  const initPromise = initProfileUpdater(false)
+  await started.promise
+  // Shutdown / restore clears updaters while cold-start refresh is still downloading.
+  clearProfileUpdaters()
+  release.resolve({ headers: {}, data: 'unchanged' })
+  await initPromise
+  assert.equal(state.timers.size, 0)
+})
+
+test('updateProfileItem preserves newer background refresh metadata and setProfileStr rejects deleted IDs', async (t) => {
+  const state = await fixture(t)
+  await initProfileUpdater(true)
+  state.fetch = async () => ({
+    headers: {
+      'subscription-userinfo': 'upload=100; download=200; total=1000; expire=9999999',
+      'profile-web-page-url': 'https://provider.example'
+    },
+    data: 'updated-yaml'
+  })
+
+  // Stale UI snapshot captured before background refresh ran.
+  const staleSnapshot = { ...(await profiles.getProfileItem(sub.id)), name: 'Renamed By User' }
+  await state.fire()
+  const refreshed = await profiles.getProfileItem(sub.id)
+  assert.equal(refreshed.extra?.upload, 100)
+  assert.equal(refreshed.home, 'https://provider.example')
+
+  // Submitting stale snapshot keeps the newer extra/home/updated while applying the rename.
+  await profiles.updateProfileItem(staleSnapshot)
+  const merged = await profiles.getProfileItem(sub.id)
+  assert.equal(merged.name, 'Renamed By User')
+  assert.equal(merged.extra?.upload, 100)
+  assert.equal(merged.home, 'https://provider.example')
+  assert.equal(merged.updated, refreshed.updated)
+
+  // ENOENT read returns defaultProfile YAML; write to nonexistent ID rejects.
+  assert.equal((await profiles.getProfileStr('missing-profile')).trim(), '{}')
+  await assert.rejects(profiles.setProfileStr('missing-profile', 'rules: []'), /not found/)
+})

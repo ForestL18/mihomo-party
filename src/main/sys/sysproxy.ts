@@ -1,5 +1,5 @@
 import { triggerAutoProxy, triggerManualProxy } from '@mihomo-party/sysproxy'
-import { getAppConfig, getControledMihomoConfig } from '../config'
+import { getAppConfig, getControledMihomoConfig, patchAppConfig } from '../config'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { promisify } from 'util'
 import { execFile, execFileSync } from 'child_process'
@@ -10,6 +10,7 @@ import axios from 'axios'
 
 let defaultBypass: string[]
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
+let sysProxyRetryPaused = false
 let proxyPending = Promise.resolve()
 const helperSocketPath = '/tmp/mihomo-party-helper.sock'
 const RUN_ONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
@@ -80,12 +81,49 @@ if (process.platform === 'win32')
     '<local>'
   ]
 
+function queueSysProxy<T>(action: () => Promise<T>): Promise<T> {
+  const change = proxyPending.then(action)
+  proxyPending = change.then(
+    () => {},
+    () => {}
+  )
+  return change
+}
+
+export function pauseSysProxyRetry(paused: boolean): void {
+  sysProxyRetryPaused = paused
+  if (paused && triggerSysProxyTimer) {
+    clearTimeout(triggerSysProxyTimer)
+    triggerSysProxyTimer = null
+  }
+}
+
 // Keep the listener and the OS setting in the same queue. In particular, a
 // slow sysproxy.exe must finish before a later disable closes its PAC port.
 export function triggerSysProxy(enable: boolean): Promise<void> {
-  const change = proxyPending.then(() => applySysProxy(enable))
-  proxyPending = change.catch(() => {})
-  return change
+  return queueSysProxy(() => applySysProxy(enable))
+}
+
+// Atomically apply OS system proxy state and persist appConfig.sysProxy.enable
+// in one queue so UI, Tray, and Shortcut callers can never invert each other.
+export function setSysProxyEnabled(enable: boolean): Promise<boolean> {
+  return queueSysProxy(async () => {
+    await applySysProxy(enable)
+    await patchAppConfig({ sysProxy: { enable } })
+    return enable
+  })
+}
+
+export function toggleSysProxy(): Promise<boolean> {
+  return queueSysProxy(async () => {
+    const {
+      sysProxy: { enable }
+    } = await getAppConfig()
+    const next = !enable
+    await applySysProxy(next)
+    await patchAppConfig({ sysProxy: { enable: next } })
+    return next
+  })
 }
 
 export function flushSysProxy(): Promise<void> {
@@ -104,73 +142,79 @@ async function applySysProxy(enable: boolean): Promise<void> {
   if (net.isOnline()) {
     await disableSysProxy()
     await enableSysProxy()
-  } else {
+  } else if (!sysProxyRetryPaused) {
     triggerSysProxyTimer = setTimeout(() => {
       triggerSysProxyTimer = null
+      if (sysProxyRetryPaused) return
       void triggerSysProxy(enable).catch(() => {})
     }, 5000)
   }
 }
 
 async function enableSysProxy(): Promise<void> {
-  await startPacServer()
   const { sysProxy } = await getAppConfig()
   const { mode, host, bypass = defaultBypass } = sysProxy
-  const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
-  const execFilePromise = promisify(execFile)
-  switch (mode || 'manual') {
-    case 'auto': {
-      if (!pacPort) throw new Error('PAC server is not listening')
-      if (process.platform === 'win32') {
-        try {
-          await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
-            'pac',
-            `http://${host || '127.0.0.1'}:${pacPort}/pac`
-          ])
-        } catch {
+  await startPacServer(sysProxy)
+  try {
+    const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
+    const execFilePromise = promisify(execFile)
+    switch (mode || 'manual') {
+      case 'auto': {
+        if (!pacPort) throw new Error('PAC server is not listening')
+        if (process.platform === 'win32') {
+          try {
+            await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
+              'pac',
+              `http://${host || '127.0.0.1'}:${pacPort}/pac`
+            ])
+          } catch {
+            triggerAutoProxy(true, `http://${host || '127.0.0.1'}:${pacPort}/pac`)
+          }
+        } else if (process.platform === 'darwin') {
+          await axios.post(
+            'http://localhost/pac',
+            { url: `http://${host || '127.0.0.1'}:${pacPort}/pac` },
+            {
+              socketPath: helperSocketPath
+            }
+          )
+        } else {
           triggerAutoProxy(true, `http://${host || '127.0.0.1'}:${pacPort}/pac`)
         }
-      } else if (process.platform === 'darwin') {
-        await axios.post(
-          'http://localhost/pac',
-          { url: `http://${host || '127.0.0.1'}:${pacPort}/pac` },
-          {
-            socketPath: helperSocketPath
-          }
-        )
-      } else {
-        triggerAutoProxy(true, `http://${host || '127.0.0.1'}:${pacPort}/pac`)
+
+        break
       }
 
-      break
-    }
-
-    case 'manual': {
-      if (process.platform === 'win32') {
-        try {
-          await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
-            'global',
-            `${host || '127.0.0.1'}:${port}`,
-            bypass.join(';')
-          ])
-        } catch {
+      case 'manual': {
+        if (process.platform === 'win32') {
+          try {
+            await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
+              'global',
+              `${host || '127.0.0.1'}:${port}`,
+              bypass.join(';')
+            ])
+          } catch {
+            triggerManualProxy(true, host || '127.0.0.1', port, bypass.join(','))
+          }
+        } else if (process.platform === 'darwin') {
+          await axios.post(
+            'http://localhost/global',
+            { host: host || '127.0.0.1', port: port.toString(), bypass: bypass.join(',') },
+            {
+              socketPath: helperSocketPath
+            }
+          )
+        } else {
           triggerManualProxy(true, host || '127.0.0.1', port, bypass.join(','))
         }
-      } else if (process.platform === 'darwin') {
-        await axios.post(
-          'http://localhost/global',
-          { host: host || '127.0.0.1', port: port.toString(), bypass: bypass.join(',') },
-          {
-            socketPath: helperSocketPath
-          }
-        )
-      } else {
-        triggerManualProxy(true, host || '127.0.0.1', port, bypass.join(','))
+        break
       }
-      break
     }
+    setRunOnceResetGuard()
+  } catch (error) {
+    await stopPacServer().catch(() => {})
+    throw error
   }
-  setRunOnceResetGuard()
 }
 
 async function disableSysProxy(): Promise<void> {

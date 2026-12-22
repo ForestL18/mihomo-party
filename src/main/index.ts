@@ -8,7 +8,7 @@ import windowStateKeeper from 'electron-window-state'
 import { app, shell, BrowserWindow, Menu, dialog, Notification, powerMonitor } from 'electron'
 import { addProfileItem, getAppConfig, patchAppConfig } from './config'
 import { quitWithoutCore, startOrResumeCore, stopCore } from './core/manager'
-import { disableSysProxySync, triggerSysProxy } from './sys/sysproxy'
+import { disableSysProxySync, pauseSysProxyRetry, triggerSysProxy } from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
 import { createTray, hideDockIcon, showDockIcon } from './resolve/tray'
 import { init } from './utils/init'
@@ -16,13 +16,16 @@ import { join } from 'path'
 import { initShortcut } from './resolve/shortcut'
 import { execSync, spawn } from 'child_process'
 import { createElevateTask } from './sys/misc'
-import { startSSIDCheck } from './sys/ssid'
+import { startSSIDCheck, stopSSIDCheck } from './sys/ssid'
 import { clearProfileUpdaters, initProfileUpdater } from './core/profileUpdater'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { appConfigPath, exePath, taskDir } from './utils/dirs'
 import path from 'path'
 import { startMonitor, stopMonitor } from './resolve/trafficMonitor'
 import { showFloatingWindow } from './resolve/floatingWindow'
+import { stopSubStoreBackendServer, stopSubStoreFrontendServer } from './resolve/server'
+import { resetMainThemeKey } from './resolve/theme'
+import { clearQuitAction, runQuitAction } from './utils/quit-actions'
 import iconv from 'iconv-lite'
 import { initI18n } from '../shared/i18n'
 import i18next from 'i18next'
@@ -213,19 +216,28 @@ function quitSafely(): Promise<boolean> {
 async function shutdown(): Promise<boolean> {
   cancelIdle()
   clearProfileUpdaters()
+  stopSSIDCheck()
+  pauseSysProxyRetry(true)
   try {
     await stopCore()
   } catch (error) {
     // Leave the running controller, proxy and owner intact for a retry.
+    pauseSysProxyRetry(false)
+    clearQuitAction()
     quitting = undefined
     dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
     return false
   }
-  await stopMonitor().catch(() => {})
+  await Promise.allSettled([
+    stopMonitor(true),
+    stopSubStoreBackendServer(),
+    stopSubStoreFrontendServer()
+  ])
   if (!sysProxyDisabled) {
     await triggerSysProxy(false).catch(() => disableSysProxySync())
     sysProxyDisabled = true
   }
+  runQuitAction()
   app.exit()
   return true
 }
@@ -260,6 +272,7 @@ app.whenReady().then(async () => {
   electronApp.setAppUserModelId('party.mihomo.app')
 
   try {
+    await initPromise
     const appConfig = await getAppConfig()
     // 如果配置中没有语言设置，则使用系统语言
     if (!appConfig.language) {
@@ -268,10 +281,12 @@ app.whenReady().then(async () => {
       appConfig.language = systemLanguage
     }
     await initI18n({ lng: appConfig.language })
-    await initPromise
   } catch (e) {
     startupReady.resolve()
-    dialog.showErrorBox(i18next.t('common.error.initFailed'), `${e}`)
+    dialog.showErrorBox(
+      i18next.isInitialized ? i18next.t('common.error.initFailed') : 'Initialization failed',
+      `${e}`
+    )
     app.quit()
     return
   }
@@ -470,6 +485,7 @@ async function createWindowInternal(restoring = false): Promise<void> {
   win.once('closed', () => {
     cancelIdle()
     mainWindow = null
+    resetMainThemeKey()
     setWindowCollection(false)
   })
   win.once('ready-to-show', async () => {
@@ -559,6 +575,8 @@ export function showMainWindow(): void {
     cancelIdle()
     mainWindow.show()
     mainWindow.focusOnWebView()
+  } else {
+    pendingShow = true
   }
 }
 

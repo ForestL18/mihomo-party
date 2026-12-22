@@ -1,14 +1,18 @@
+import { randomUUID } from 'node:crypto'
 import axios from 'axios'
 import yaml from 'yaml'
 import { app, shell } from 'electron'
 import { getControledMihomoConfig } from '../config'
 import { dataDir, exeDir, exePath, isPortable, resourcesFilesDir } from '../utils/dirs'
-import { copyFile, rm, writeFile } from 'fs/promises'
+import { setQuitAction } from '../utils/quit-actions'
+import { copyFile, rename, rm, writeFile } from 'fs/promises'
 import path from 'path'
 import { existsSync } from 'fs'
 import os from 'os'
 import { exec, execSync, spawn } from 'child_process'
 import { promisify } from 'util'
+
+let activeAppUpdate: Promise<void> | undefined
 
 export async function checkUpdate(): Promise<IAppVersion | undefined> {
   const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
@@ -33,7 +37,16 @@ export async function checkUpdate(): Promise<IAppVersion | undefined> {
   }
 }
 
-export async function downloadAndInstallUpdate(version: string): Promise<void> {
+export function downloadAndInstallUpdate(version: string): Promise<void> {
+  if (activeAppUpdate) return activeAppUpdate
+  const run = downloadAndInstallUpdateInternal(version).finally(() => {
+    if (activeAppUpdate === run) activeAppUpdate = undefined
+  })
+  activeAppUpdate = run
+  return run
+}
+
+async function downloadAndInstallUpdateInternal(version: string): Promise<void> {
   const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
   const baseUrl = `https://github.com/ForestL18/mihomo-party/releases/download/v${version}/`
   const fileMap = {
@@ -61,8 +74,10 @@ export async function downloadAndInstallUpdate(version: string): Promise<void> {
       file = file.replace('macos', 'catalina')
     }
   }
+  const destPath = path.join(dataDir(), file)
+  let tempPath: string | undefined
   try {
-    if (!existsSync(path.join(dataDir(), file))) {
+    if (!existsSync(destPath)) {
       const res = await axios.get(`${baseUrl}${file}`, {
         responseType: 'arraybuffer',
         proxy: {
@@ -74,54 +89,65 @@ export async function downloadAndInstallUpdate(version: string): Promise<void> {
           'Content-Type': 'application/octet-stream'
         }
       })
-      await writeFile(path.join(dataDir(), file), res.data)
+      tempPath = `${destPath}.${randomUUID()}`
+      await writeFile(tempPath, Buffer.from(res.data))
+      await rename(tempPath, destPath)
+      tempPath = undefined
     }
     if (file.endsWith('.exe')) {
-      spawn(
-        'cmd',
-        [
-          '/C',
-          `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && "${path.join(dataDir(), file)}" /S --force-run"`
-        ],
-        {
-          shell: true,
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true
-        }
-      ).unref()
+      setQuitAction(() => {
+        spawn(
+          'cmd',
+          [
+            '/C',
+            `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && "${destPath}" /S --force-run"`
+          ],
+          {
+            shell: true,
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+          }
+        ).unref()
+      })
       app.quit()
     }
     if (file.endsWith('.7z')) {
       await copyFile(path.join(resourcesFilesDir(), '7za.exe'), path.join(dataDir(), '7za.exe'))
-      spawn(
-        'cmd',
-        [
-          '/C',
-          `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && "${path.join(dataDir(), '7za.exe')}" x -o"${exeDir()}" -y "${path.join(dataDir(), file)}" & start "" "${exePath()}""`
-        ],
-        {
-          shell: true,
-          detached: true,
-          windowsHide: true
-        }
-      ).unref()
+      setQuitAction(() => {
+        spawn(
+          'cmd',
+          [
+            '/C',
+            `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && "${path.join(dataDir(), '7za.exe')}" x -o"${exeDir()}" -y "${destPath}" & start "" "${exePath()}""`
+          ],
+          {
+            shell: true,
+            detached: true,
+            windowsHide: true
+          }
+        ).unref()
+      })
       app.quit()
     }
     if (file.endsWith('.pkg')) {
       try {
         const execPromise = promisify(exec)
-        const shell = `installer -pkg ${path.join(dataDir(), file).replace(' ', '\\\\ ')} -target /`
-        const command = `do shell script "${shell}" with administrator privileges`
+        const shellCmd = `installer -pkg ${destPath.replace(' ', '\\\\ ')} -target /`
+        const command = `do shell script "${shellCmd}" with administrator privileges`
         await execPromise(`osascript -e '${command}'`)
-        app.relaunch()
+        setQuitAction(() => app.relaunch())
         app.quit()
       } catch {
-        shell.openPath(path.join(dataDir(), file))
+        shell.openPath(destPath)
       }
     }
   } catch (e) {
-    rm(path.join(dataDir(), file))
+    if (tempPath) {
+      await rm(tempPath, { force: true }).catch(() => {})
+    } else {
+      await rm(destPath, { force: true }).catch(() => {})
+    }
     throw e
   }
 }

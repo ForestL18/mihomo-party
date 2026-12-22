@@ -30,7 +30,7 @@ const Override: React.FC = () => {
   const { t } = useTranslation()
   const {
     overrideConfig,
-    setOverrideConfig,
+    reorderOverrides,
     addOverrideItem,
     updateOverrideItem,
     removeOverrideItem,
@@ -43,6 +43,7 @@ const Override: React.FC = () => {
   const [url, setUrl] = useState('')
   const sensors = useSensors(useSensor(PointerSensor))
   const handleImport = async (): Promise<void> => {
+    if (importing) return
     setImporting(true)
     try {
       const urlObj = new URL(url)
@@ -61,16 +62,15 @@ const Override: React.FC = () => {
 
   const onDragEnd = async (event: DragEndEvent): Promise<void> => {
     const { active, over } = event
-    if (over) {
-      if (active.id !== over.id) {
-        const newOrder = sortedItems.slice()
-        const activeIndex = newOrder.findIndex((item) => item.id === active.id)
-        const overIndex = newOrder.findIndex((item) => item.id === over.id)
-        newOrder.splice(activeIndex, 1)
-        newOrder.splice(overIndex, 0, items[activeIndex])
-        setSortedItems(newOrder)
-        await setOverrideConfig({ items: newOrder })
-      }
+    if (over && active.id !== over.id) {
+      const newOrder = sortedItems.slice()
+      const activeIndex = newOrder.findIndex((item) => item.id === active.id)
+      const overIndex = newOrder.findIndex((item) => item.id === over.id)
+      if (activeIndex === -1 || overIndex === -1) return
+      const [moved] = newOrder.splice(activeIndex, 1)
+      newOrder.splice(overIndex, 0, moved)
+      setSortedItems(newOrder)
+      await reorderOverrides(newOrder.map((item) => item.id))
     }
   }
 

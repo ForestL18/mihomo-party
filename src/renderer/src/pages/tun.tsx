@@ -30,6 +30,7 @@ const Tun: React.FC = () => {
     'route-exclude-address': routeExcludeAddress = []
   } = tun || {}
   const [changed, setChanged] = useState(false)
+  const [granting, setGranting] = useState(false)
   const [values, originSetValues] = useState({
     device,
     stack,
@@ -42,6 +43,24 @@ const Tun: React.FC = () => {
     dnsHijack,
     routeExcludeAddress
   })
+
+  React.useEffect(() => {
+    if (controledMihomoConfig && !changed) {
+      originSetValues({
+        device,
+        stack,
+        autoRoute,
+        autoRedirect,
+        autoDetectInterface,
+        strictRoute,
+        disableIcmpForwarding,
+        mtu,
+        dnsHijack,
+        routeExcludeAddress
+      })
+    }
+  }, [controledMihomoConfig, changed])
+
   const setValues = (v: typeof values): void => {
     originSetValues(v)
     setChanged(true)
@@ -72,7 +91,7 @@ const Tun: React.FC = () => {
   return (
     <>
       <BasePage
-        keepWindow={changed || loading}
+        keepWindow={changed || loading || granting}
         title={t('tun.title')}
         header={
           changed && (
@@ -109,7 +128,9 @@ const Tun: React.FC = () => {
                 size="sm"
                 color="primary"
                 isLoading={loading}
+                isDisabled={loading}
                 onPress={async () => {
+                  if (loading) return
                   setLoading(true)
                   try {
                     await setupFirewall()
@@ -131,13 +152,19 @@ const Tun: React.FC = () => {
               <Button
                 size="sm"
                 color="primary"
+                isLoading={granting}
+                isDisabled={granting}
                 onPress={async () => {
+                  if (granting) return
+                  setGranting(true)
                   try {
                     await manualGrantCorePermition()
                     new Notification(t('tun.notifications.coreAuthSuccess'))
                     await restartCore()
                   } catch (e) {
                     alert(e)
+                  } finally {
+                    setGranting(false)
                   }
                 }}
               >

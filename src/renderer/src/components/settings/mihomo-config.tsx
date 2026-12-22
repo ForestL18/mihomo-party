@@ -1,9 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input, Select, SelectItem, Switch } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import debounce from '@renderer/utils/debounce'
 import { getGistUrl, patchControledMihomoConfig, restartCore } from '@renderer/utils/ipc'
 import { MdDeleteForever } from 'react-icons/md'
 import { BiCopy } from 'react-icons/bi'
@@ -29,13 +28,40 @@ const MihomoConfig: React.FC = () => {
   } = appConfig || {}
   const [url, setUrl] = useState(delayTestUrl)
   const [pauseSSIDInput, setPauseSSIDInput] = useState(pauseSSID)
-  const setUrlDebounce = debounce((v: string) => {
-    patchAppConfig({ delayTestUrl: v })
-  }, 500)
   const [ua, setUa] = useState(userAgent)
-  const setUaDebounce = debounce((v: string) => {
-    patchAppConfig({ userAgent: v })
-  }, 500)
+  const urlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const uaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    if (!urlTimerRef.current && delayTestUrl !== undefined) setUrl(delayTestUrl)
+  }, [delayTestUrl])
+
+  useEffect(() => {
+    if (!uaTimerRef.current && userAgent !== undefined) setUa(userAgent)
+  }, [userAgent])
+
+  useEffect(() => {
+    return (): void => {
+      if (urlTimerRef.current) clearTimeout(urlTimerRef.current)
+      if (uaTimerRef.current) clearTimeout(uaTimerRef.current)
+    }
+  }, [])
+
+  const setUrlDebounce = (v: string): void => {
+    if (urlTimerRef.current) clearTimeout(urlTimerRef.current)
+    urlTimerRef.current = setTimeout(() => {
+      urlTimerRef.current = null
+      void patchAppConfig({ delayTestUrl: v })
+    }, 500)
+  }
+
+  const setUaDebounce = (v: string): void => {
+    if (uaTimerRef.current) clearTimeout(uaTimerRef.current)
+    uaTimerRef.current = setTimeout(() => {
+      uaTimerRef.current = null
+      void patchAppConfig({ userAgent: v })
+    }, 500)
+  }
   return (
     <SettingCard>
       <SettingItem title={t('mihomo.memoryLimit')} help={t('mihomo.memoryLimitTooltip')} divider>

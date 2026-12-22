@@ -14,6 +14,7 @@ const WebdavRestoreModal: React.FC<Props> = (props) => {
   const { filenames: names, onClose } = props
   const [filenames, setFilenames] = useState<string[]>(names)
   const [restoring, setRestoring] = useState(false)
+  const [deleting, setDeleting] = useState<Record<string, boolean>>({})
 
   return (
     <Modal
@@ -36,8 +37,10 @@ const WebdavRestoreModal: React.FC<Props> = (props) => {
                   size="sm"
                   fullWidth
                   isLoading={restoring}
+                  isDisabled={restoring || !!deleting[filename]}
                   variant="flat"
                   onPress={async () => {
+                    if (restoring || deleting[filename]) return
                     setRestoring(true)
                     try {
                       await webdavRestore(filename)
@@ -56,12 +59,18 @@ const WebdavRestoreModal: React.FC<Props> = (props) => {
                   color="warning"
                   variant="flat"
                   className="ml-2"
+                  isLoading={!!deleting[filename]}
+                  isDisabled={restoring || !!deleting[filename]}
                   onPress={async () => {
+                    if (restoring || deleting[filename]) return
+                    setDeleting((prev) => ({ ...prev, [filename]: true }))
                     try {
                       await webdavDelete(filename)
-                      setFilenames(filenames.filter((name) => name !== filename))
+                      setFilenames((prev) => prev.filter((name) => name !== filename))
                     } catch (e) {
                       alert(t('common.error.deleteFailed', { error: e }))
+                    } finally {
+                      setDeleting((prev) => ({ ...prev, [filename]: false }))
                     }
                   }}
                 >
@@ -72,7 +81,7 @@ const WebdavRestoreModal: React.FC<Props> = (props) => {
           )}
         </ModalBody>
         <ModalFooter>
-          <Button size="sm" variant="light" onPress={onClose}>
+          <Button size="sm" variant="light" isDisabled={restoring} onPress={onClose}>
             {t('common.close')}
           </Button>
         </ModalFooter>

@@ -30,10 +30,13 @@ const EditInfoModal: React.FC<Props> = (props) => {
   const { overrideConfig } = useOverrideConfig()
   const { items: overrideItems = [] } = overrideConfig || {}
   const [values, setValues] = useState(item)
+  const [saving, setSaving] = useState(false)
   const inputWidth = 'w-[400px] md:w-[400px] lg:w-[600px] xl:w-[800px]'
   const { t } = useTranslation()
 
   const onSave = async (): Promise<void> => {
+    if (saving) return
+    setSaving(true)
     try {
       const updatedItem = {
         ...values,
@@ -46,6 +49,8 @@ const EditInfoModal: React.FC<Props> = (props) => {
       onClose()
     } catch (e) {
       alert(e)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -182,10 +187,10 @@ const EditInfoModal: React.FC<Props> = (props) => {
           </SettingItem>
         </ModalBody>
         <ModalFooter>
-          <Button size="sm" variant="light" onPress={onClose}>
+          <Button size="sm" variant="light" isDisabled={saving} onPress={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button size="sm" color="primary" onPress={onSave}>
+          <Button size="sm" color="primary" isDisabled={saving} isLoading={saving} onPress={onSave}>
             {t('common.save')}
           </Button>
         </ModalFooter>

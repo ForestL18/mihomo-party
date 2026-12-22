@@ -18,35 +18,46 @@ const Viewer: React.FC<Props> = (props) => {
   const { t } = useTranslation()
   const { type, path, title, format, privderType, onClose } = props
   const [currData, setCurrData] = useState('')
-  let language: Language = !format || format === 'YamlRule' ? 'yaml' : 'text'
-
-  const getContent = async (): Promise<void> => {
-    let fileContent: React.SetStateAction<string>
-    if (type === 'Inline') {
-      fileContent = await getFileStr('config.yaml')
-      language = 'yaml'
-    } else {
-      fileContent = await getFileStr(path)
-    }
-    try {
-      const parsedYaml = yaml.load(fileContent)
-      if (privderType === 'proxy-providers') {
-        setCurrData(yaml.dump({
-          'proxies': parsedYaml['proxies']
-        }))
-      } else {
-        setCurrData(yaml.dump({
-          'rules': parsedYaml[privderType][title].payload
-        }))
-      }
-    } catch (error) {
-      setCurrData(fileContent)
-    }
-  }
+  const [loaded, setLoaded] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const language: Language = type === 'Inline' || !format || format === 'YamlRule' ? 'yaml' : 'text'
 
   useEffect(() => {
-    getContent()
-  }, [])
+    let cancelled = false
+    setLoaded(false)
+    const getContent = async (): Promise<void> => {
+      try {
+        const fileContent =
+          type === 'Inline' ? await getFileStr('config.yaml') : await getFileStr(path)
+        if (cancelled) return
+        try {
+          const parsedYaml = yaml.load(fileContent)
+          if (privderType === 'proxy-providers') {
+            setCurrData(
+              yaml.dump({
+                proxies: parsedYaml['proxies']
+              })
+            )
+          } else {
+            setCurrData(
+              yaml.dump({
+                rules: parsedYaml[privderType][title].payload
+              })
+            )
+          }
+        } catch {
+          setCurrData(fileContent)
+        }
+        setLoaded(true)
+      } catch (error) {
+        if (!cancelled) alert(error)
+      }
+    }
+    void getContent()
+    return (): void => {
+      cancelled = true
+    }
+  }, [type, path, title, privderType])
 
   return (
     <Modal
@@ -64,21 +75,31 @@ const Viewer: React.FC<Props> = (props) => {
           <BaseEditor
             language={language}
             value={currData}
-            readOnly={type != 'File'}
+            readOnly={type != 'File' || !loaded}
             onChange={(value) => setCurrData(value)}
           />
         </ModalBody>
         <ModalFooter className="pt-0">
-          <Button size="sm" variant="light" onPress={onClose}>
+          <Button size="sm" variant="light" isDisabled={saving} onPress={onClose}>
             {t('common.close')}
           </Button>
           {type == 'File' && (
             <Button
               size="sm"
               color="primary"
+              isDisabled={!loaded || saving}
+              isLoading={saving}
               onPress={async () => {
-                await setFileStr(path, currData)
-                onClose()
+                if (!loaded || saving) return
+                setSaving(true)
+                try {
+                  await setFileStr(path, currData)
+                  onClose()
+                } catch (error) {
+                  alert(error)
+                } finally {
+                  setSaving(false)
+                }
               }}
             >
               {t('common.save')}

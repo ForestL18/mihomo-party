@@ -5,7 +5,7 @@ import yaml from 'yaml'
 import { deepMerge } from '../utils/merge'
 import { defaultConfig } from '../utils/template'
 
-let appConfig: IAppConfig // config.yaml
+let appConfig: IAppConfig | undefined // config.yaml
 let pendingAppWrite = Promise.resolve()
 
 function commitApp<T>(action: () => Promise<T>): Promise<T> {
@@ -28,7 +28,7 @@ async function writeAtomic(file: string, content: string): Promise<void> {
   }
 }
 
-export async function getAppConfig(force = false): Promise<IAppConfig> {
+async function readAppConfig(force = false): Promise<IAppConfig> {
   if (force || !appConfig) {
     const data = await readFile(appConfigPath(), 'utf-8')
     appConfig = yaml.parse(data, { merge: true }) || defaultConfig
@@ -37,9 +37,16 @@ export async function getAppConfig(force = false): Promise<IAppConfig> {
   return appConfig
 }
 
+export function getAppConfig(force = false): Promise<IAppConfig> {
+  if (!force && appConfig && typeof appConfig === 'object') {
+    return Promise.resolve(appConfig)
+  }
+  return commitApp(() => readAppConfig(force))
+}
+
 export function patchAppConfig(patch: Partial<IAppConfig>): Promise<void> {
   return commitApp(async () => {
-    const current = structuredClone(await getAppConfig())
+    const current = structuredClone(await readAppConfig())
     if (patch.nameserverPolicy) {
       current.nameserverPolicy = patch.nameserverPolicy
     }
@@ -51,4 +58,10 @@ export function patchAppConfig(patch: Partial<IAppConfig>): Promise<void> {
 
 export function flushAppConfig(): Promise<void> {
   return pendingAppWrite
+}
+
+export function resetAppConfigCache(): Promise<void> {
+  return commitApp(async () => {
+    appConfig = undefined
+  })
 }

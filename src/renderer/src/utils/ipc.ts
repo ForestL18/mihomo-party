@@ -89,6 +89,16 @@ export async function patchMihomoConfig(patch: Partial<IMihomoConfig>): Promise<
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('patchMihomoConfig', patch))
 }
 
+export async function applyCoreConfigPatch(patch: Partial<IMihomoConfig>): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('applyCoreConfigPatch', patch))
+}
+
+export async function patchControledAndRestart(patch: Partial<IMihomoConfig>): Promise<void> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('patchControledAndRestart', patch)
+  )
+}
+
 export async function checkAutoRun(): Promise<boolean> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('checkAutoRun'))
 }
@@ -177,6 +187,10 @@ export async function setOverrideConfig(config: IOverrideConfig): Promise<void> 
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('setOverrideConfig', config))
 }
 
+export async function reorderOverrides(ids: string[]): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('reorderOverrides', ids))
+}
+
 export async function getOverrideItem(id: string): Promise<IOverrideItem | undefined> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getOverrideItem', id))
 }
@@ -211,6 +225,10 @@ export async function startMonitor(): Promise<void> {
 
 export async function triggerSysProxy(enable: boolean): Promise<void> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('triggerSysProxy', enable))
+}
+
+export async function setSysProxyEnabled(enable: boolean): Promise<boolean> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('setSysProxyEnabled', enable))
 }
 
 export async function manualGrantCorePermition(): Promise<void> {
@@ -437,22 +455,16 @@ export async function writeTheme(theme: string, css: string): Promise<void> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('writeTheme', theme, css))
 }
 
-let applyThemeRunning = false
-const waitList: string[] = []
-export async function applyTheme(theme: string): Promise<void> {
-  if (applyThemeRunning) {
-    waitList.push(theme)
-    return
-  }
-  applyThemeRunning = true
-  try {
-    return await ipcErrorWrapper(window.electron.ipcRenderer.invoke('applyTheme', theme))
-  } finally {
-    applyThemeRunning = false
-    if (waitList.length > 0) {
-      await applyTheme(waitList.shift() || '')
-    }
-  }
+let applyThemePending = Promise.resolve()
+export function applyTheme(theme: string): Promise<void> {
+  const run = applyThemePending.then(async () =>
+    ipcErrorWrapper(await window.electron.ipcRenderer.invoke('applyTheme', theme))
+  )
+  applyThemePending = run.then(
+    () => {},
+    () => {}
+  )
+  return run
 }
 
 export async function registerShortcut(

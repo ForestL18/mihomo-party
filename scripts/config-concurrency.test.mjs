@@ -233,3 +233,105 @@ test('stageProfile keeps live work config and runtimeGroups intact on failure, a
     ['ProxyA']
   )
 })
+
+test('forced get*Config(true) serializes with patches and reset*ConfigCache reloads external disk writes', async () => {
+  await appConfig.patchAppConfig({ core: 'mihomo' })
+  // Interleave forced reads with patches: forced reads must never revert the in-memory cache.
+  await Promise.all([
+    appConfig.patchAppConfig({ core: 'mihomo-alpha' }),
+    appConfig.getAppConfig(true),
+    appConfig.patchAppConfig({ autoSetDNS: true }),
+    appConfig.getAppConfig(true)
+  ])
+  const afterApp = await appConfig.getAppConfig()
+  assert.equal(afterApp.core, 'mihomo-alpha')
+  assert.equal(afterApp.autoSetDNS, true)
+
+  // Simulate external restore writing directly to disk, then invalidating caches.
+  await writeFile(join(dir, 'config.yaml'), yaml.stringify({ language: 'zh-CN', core: 'mihomo' }))
+  await writeFile(
+    join(dir, 'mihomo.yaml'),
+    yaml.stringify({
+      mode: 'direct',
+      dns: { enable: true, ipv6: false },
+      sniffer: { enable: false }
+    })
+  )
+  await appConfig.resetAppConfigCache()
+  await controled.resetControledMihomoConfigCache()
+  assert.equal((await appConfig.getAppConfig()).language, 'zh-CN')
+  assert.equal((await controled.getControledMihomoConfig()).mode, 'direct')
+})
+
+test('override.ts guards reorderOverrides, refresh resurrection, stale edits, ENOENT reads, and deleted-ID writes', async () => {
+  // Missing file returns empty string instead of throwing ENOENT.
+  assert.equal(await override.getOverride('nonexistent-ov', 'yaml'), '')
+  // Writing to a deleted/nonexistent override ID rejects.
+  await assert.rejects(override.setOverride('nonexistent-ov', 'yaml', 'rules: []'), /not found/)
+
+  // Add two items without explicit IDs concurrently -> collision-proof unique IDs.
+  await Promise.all([
+    override.addOverrideItem({ name: 'Auto A', type: 'local', ext: 'yaml', file: 'rules: []' }),
+    override.addOverrideItem({ name: 'Auto B', type: 'local', ext: 'yaml', file: 'rules: []' })
+  ])
+  const added = (await override.getOverrideConfig(true)).items.filter((i) =>
+    i.name.startsWith('Auto ')
+  )
+  assert.equal(added.length, 2)
+  assert.notEqual(added[0].id, added[1].id)
+
+  // reorderOverrides preserves newly added items and drops unknown/duplicate IDs.
+  const allIds = (await override.getOverrideConfig(true)).items.map((i) => i.id)
+  const reversedSubset = [allIds[allIds.length - 1], 'ghost', allIds[0], allIds[0]]
+  await override.reorderOverrides(reversedSubset)
+  const reorderedIds = (await override.getOverrideConfig(true)).items.map((i) => i.id)
+  assert.equal(reorderedIds[0], allIds[allIds.length - 1])
+  assert.equal(reorderedIds[1], allIds[0])
+  assert.equal(reorderedIds.length, allIds.length)
+  assert.equal(reorderedIds.includes('ghost'), false)
+
+  // Slow remote refresh of an override that is deleted mid-flight must NOT resurrect it.
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  globalThis.configTestAxios = () => {
+    started.resolve()
+    return release.promise
+  }
+  const existing = (await override.getOverrideConfig(true)).items.find((i) => i.id === 'remote1')
+  assert.ok(existing)
+  const refresh = override.addOverrideItem({ ...existing })
+  await started.promise
+  await override.removeOverrideItem('remote1')
+  release.resolve({ data: 'mode: rule\n' })
+  await refresh
+  assert.equal(
+    (await override.getOverrideConfig(true)).items.some((i) => i.id === 'remote1'),
+    false
+  )
+})
+
+test('withRuntimePublish rebuilds staged profile if generateProfile updated runtimeRevision in between', async () => {
+  globalThis.configTestProfile.config.current = 'p1'
+  await factory.generateProfile()
+  // Stage p1 first, then simulate an intervening config change + generateProfile to p2.
+  const staleStaged = await factory.stageProfile()
+  globalThis.configTestProfile.config.current = 'p2'
+  await factory.generateProfile()
+  assert.deepEqual(
+    factory.runtimeGroups.map((g) => g.name),
+    ['ProxyB']
+  )
+
+  // Publishing the stale staged profile must detect baseRevision drift and rebuild p2 instead of reverting to p1.
+  await factory.withRuntimePublish(staleStaged, async () => {
+    const live = yaml.parse(await readFile(join(dir, 'work-config.yaml'), 'utf8'))
+    assert.deepEqual(
+      live['proxy-groups'].map((g) => g.name),
+      ['ProxyB']
+    )
+  })
+  assert.deepEqual(
+    factory.runtimeGroups.map((g) => g.name),
+    ['ProxyB']
+  )
+})

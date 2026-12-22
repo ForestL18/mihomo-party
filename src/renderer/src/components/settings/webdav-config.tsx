@@ -1,10 +1,9 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input } from '@heroui/react'
 import { listWebdavBackups, webdavBackup } from '@renderer/utils/ipc'
 import WebdavRestoreModal from './webdav-restore-modal'
-import debounce from '@renderer/utils/debounce'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useTranslation } from 'react-i18next'
 
@@ -18,12 +17,52 @@ const WebdavConfig: React.FC = () => {
   const [restoreOpen, setRestoreOpen] = useState(false)
 
   const [webdav, setWebdav] = useState({ webdavUrl, webdavUsername, webdavPassword, webdavDir })
-  const setWebdavDebounce = debounce(({ webdavUrl, webdavUsername, webdavPassword, webdavDir }) => {
-    patchAppConfig({ webdavUrl, webdavUsername, webdavPassword, webdavDir })
-  }, 500)
+  const dirtyRef = useRef(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const latestWebdavRef = useRef(webdav)
+  latestWebdavRef.current = webdav
+
+  useEffect(() => {
+    if (appConfig && !dirtyRef.current) {
+      setWebdav({
+        webdavUrl: appConfig.webdavUrl,
+        webdavUsername: appConfig.webdavUsername,
+        webdavPassword: appConfig.webdavPassword,
+        webdavDir: appConfig.webdavDir ?? 'mihomo-party'
+      })
+    }
+  }, [appConfig])
+
+  useEffect(() => {
+    return (): void => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const scheduleWebdavPatch = (next: typeof webdav): void => {
+    dirtyRef.current = true
+    setWebdav(next)
+    latestWebdavRef.current = next
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      void patchAppConfig(latestWebdavRef.current)
+    }, 500)
+  }
+
+  const flushWebdavPatch = async (): Promise<void> => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+      await patchAppConfig(latestWebdavRef.current)
+    }
+  }
+
   const handleBackup = async (): Promise<void> => {
+    if (backuping || restoring) return
     setBackuping(true)
     try {
+      await flushWebdavPatch()
       await webdavBackup()
       new window.Notification(t('webdav.notification.backupSuccess.title'), {
         body: t('webdav.notification.backupSuccess.body')
@@ -36,8 +75,10 @@ const WebdavConfig: React.FC = () => {
   }
 
   const handleRestore = async (): Promise<void> => {
+    if (backuping || restoring) return
     try {
       setRestoring(true)
+      await flushWebdavPatch()
       const filenames = await listWebdavBackups()
       setFilenames(filenames)
       setRestoreOpen(true)
@@ -59,8 +100,7 @@ const WebdavConfig: React.FC = () => {
             className="w-[60%]"
             value={webdav.webdavUrl}
             onValueChange={(v) => {
-              setWebdav({ ...webdav, webdavUrl: v })
-              setWebdavDebounce({ ...webdav, webdavUrl: v })
+              scheduleWebdavPatch({ ...webdav, webdavUrl: v })
             }}
           />
         </SettingItem>
@@ -70,8 +110,7 @@ const WebdavConfig: React.FC = () => {
             className="w-[60%]"
             value={webdav.webdavDir}
             onValueChange={(v) => {
-              setWebdav({ ...webdav, webdavDir: v })
-              setWebdavDebounce({ ...webdav, webdavDir: v })
+              scheduleWebdavPatch({ ...webdav, webdavDir: v })
             }}
           />
         </SettingItem>
@@ -81,8 +120,7 @@ const WebdavConfig: React.FC = () => {
             className="w-[60%]"
             value={webdav.webdavUsername}
             onValueChange={(v) => {
-              setWebdav({ ...webdav, webdavUsername: v })
-              setWebdavDebounce({ ...webdav, webdavUsername: v })
+              scheduleWebdavPatch({ ...webdav, webdavUsername: v })
             }}
           />
         </SettingItem>
@@ -93,8 +131,7 @@ const WebdavConfig: React.FC = () => {
             type="password"
             value={webdav.webdavPassword}
             onValueChange={(v) => {
-              setWebdav({ ...webdav, webdavPassword: v })
-              setWebdavDebounce({ ...webdav, webdavPassword: v })
+              scheduleWebdavPatch({ ...webdav, webdavPassword: v })
             }}
           />
         </SettingItem>

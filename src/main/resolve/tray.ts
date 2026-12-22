@@ -3,7 +3,6 @@ import {
   getAppConfig,
   getControledMihomoConfig,
   getProfileConfig,
-  patchAppConfig,
   patchControledMihomoConfig
 } from '../config'
 import icoIcon from '../../../resources/icon.ico?asset'
@@ -13,12 +12,27 @@ import { mihomoChangeProxy, mihomoCloseAllConnections, mihomoGroups } from '../c
 import { mainWindow, showMainWindow, triggerMainWindow } from '..'
 import { app, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { dataDir, logDir, mihomoCoreDir, mihomoWorkDir } from '../utils/dirs'
-import { triggerSysProxy } from '../sys/sysproxy'
+import { setSysProxyEnabled } from '../sys/sysproxy'
 import { applyCoreConfigPatch, quitWithoutCore, restartCore } from '../core/manager'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
+import { setQuitAction } from '../utils/quit-actions'
 import { t } from 'i18next'
 
 export let tray: Tray | null = null
+let trayPending = Promise.resolve()
+let trayDesired = false
+let trayMenuGeneration = 0
+let trayIconUpdateHandler: ((_event: Electron.IpcMainEvent, png: string) => void) | undefined
+let updateTrayMenuHandler: (() => void) | undefined
+
+function serializeTray<T>(action: () => Promise<T>): Promise<T> {
+  const result = trayPending.then(action)
+  trayPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
+}
 
 export const buildContextMenu = async (): Promise<Menu> => {
   const { mode, tun } = await getControledMihomoConfig()
@@ -162,11 +176,10 @@ export const buildContextMenu = async (): Promise<Menu> => {
       click: async (item): Promise<void> => {
         const enable = item.checked
         try {
-          await triggerSysProxy(enable)
-          await patchAppConfig({ sysProxy: { enable } })
+          await setSysProxyEnabled(enable)
           mainWindow?.webContents.send('appConfigUpdated')
           floatingWindow?.webContents.send('appConfigUpdated')
-        } catch (e) {
+        } catch {
           // ignore
         } finally {
           ipcMain.emit('updateTrayMenu')
@@ -286,7 +299,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
       type: 'normal',
       accelerator: restartAppShortcut,
       click: (): void => {
-        app.relaunch()
+        setQuitAction(() => app.relaunch())
         app.quit()
       }
     },
@@ -301,62 +314,104 @@ export const buildContextMenu = async (): Promise<Menu> => {
   return Menu.buildFromTemplate(contextMenu)
 }
 
-export async function createTray(): Promise<void> {
+function detachTrayIpcListeners(): void {
+  if (trayIconUpdateHandler) {
+    ipcMain.off('trayIconUpdate', trayIconUpdateHandler)
+    trayIconUpdateHandler = undefined
+  }
+  if (updateTrayMenuHandler) {
+    ipcMain.off('updateTrayMenu', updateTrayMenuHandler)
+    updateTrayMenuHandler = undefined
+  }
+}
+
+async function createTrayInternal(): Promise<void> {
+  if (tray && !tray.isDestroyed()) return
   const { useDockIcon = true } = await getAppConfig()
+  if (!trayDesired) return
+  if (tray && !tray.isDestroyed()) return
+  detachTrayIpcListeners()
+
+  let currentTray: Tray | null = null
   if (process.platform === 'linux') {
-    tray = new Tray(pngIcon)
+    currentTray = new Tray(pngIcon)
+    tray = currentTray
     const menu = await buildContextMenu()
-    tray.setContextMenu(menu)
+    if (tray !== currentTray || currentTray.isDestroyed() || !trayDesired) {
+      if (!currentTray.isDestroyed()) currentTray.destroy()
+      if (tray === currentTray) tray = null
+      return
+    }
+    currentTray.setContextMenu(menu)
   }
   if (process.platform === 'darwin') {
     const icon = nativeImage.createFromPath(templateIcon).resize({ height: 16 })
     icon.setTemplateImage(true)
-    tray = new Tray(icon)
+    currentTray = new Tray(icon)
+    tray = currentTray
   }
   if (process.platform === 'win32') {
-    tray = new Tray(icoIcon)
+    currentTray = new Tray(icoIcon)
+    tray = currentTray
   }
-  tray?.setToolTip('Mihomo Party')
-  tray?.setIgnoreDoubleClickEvents(true)
+  if (!currentTray || currentTray.isDestroyed()) return
+  currentTray.setToolTip('Mihomo Party')
+  currentTray.setIgnoreDoubleClickEvents(true)
   if (process.platform === 'darwin') {
     if (!useDockIcon) {
       hideDockIcon()
     }
-    ipcMain.on('trayIconUpdate', async (_, png: string) => {
+    trayIconUpdateHandler = (_event, png: string): void => {
+      if (tray !== currentTray || currentTray.isDestroyed()) return
       const image = nativeImage.createFromDataURL(png).resize({ height: 16 })
       image.setTemplateImage(true)
-      tray?.setImage(image)
-    })
-    tray?.addListener('right-click', async () => {
+      currentTray.setImage(image)
+    }
+    ipcMain.on('trayIconUpdate', trayIconUpdateHandler)
+    currentTray.addListener('right-click', async () => {
       triggerMainWindow()
     })
-    tray?.addListener('click', async () => {
-      await updateTrayMenu()
+    currentTray.addListener('click', async () => {
+      await updateTrayMenu(true)
     })
   }
   if (process.platform === 'win32') {
-    tray?.addListener('click', () => {
+    currentTray.addListener('click', () => {
       triggerMainWindow()
     })
-    tray?.addListener('right-click', async () => {
-      await updateTrayMenu()
+    currentTray.addListener('right-click', async () => {
+      await updateTrayMenu(true)
     })
   }
   if (process.platform === 'linux') {
-    tray?.addListener('click', () => {
+    currentTray.addListener('click', () => {
       triggerMainWindow()
     })
-    ipcMain.on('updateTrayMenu', async () => {
-      await updateTrayMenu()
-    })
+    updateTrayMenuHandler = (): void => {
+      void updateTrayMenu(false)
+    }
+    ipcMain.on('updateTrayMenu', updateTrayMenuHandler)
   }
 }
 
-async function updateTrayMenu(): Promise<void> {
+export function createTray(): Promise<void> {
+  trayDesired = true
+  return serializeTray(async () => {
+    if (!trayDesired) return
+    await createTrayInternal()
+  })
+}
+
+async function updateTrayMenu(popup = true): Promise<void> {
+  const gen = ++trayMenuGeneration
+  const currentTray = tray
+  if (!currentTray || currentTray.isDestroyed()) return
   const menu = await buildContextMenu()
-  tray?.popUpContextMenu(menu) // 弹出菜单
+  if (gen !== trayMenuGeneration || tray !== currentTray || currentTray.isDestroyed()) return
   if (process.platform === 'linux') {
-    tray?.setContextMenu(menu)
+    currentTray.setContextMenu(menu)
+  } else if (popup) {
+    currentTray.popUpContextMenu(menu)
   }
 }
 
@@ -386,17 +441,21 @@ export async function copyEnv(type: 'bash' | 'cmd' | 'powershell'): Promise<void
   }
 }
 
-export async function showTrayIcon(): Promise<void> {
-  if (!tray) {
-    await createTray()
-  }
+export function showTrayIcon(): Promise<void> {
+  return createTray()
 }
 
-export async function closeTrayIcon(): Promise<void> {
-  if (tray) {
-    tray.destroy()
-  }
-  tray = null
+export function closeTrayIcon(): Promise<void> {
+  trayDesired = false
+  return serializeTray(async () => {
+    if (trayDesired) return
+    detachTrayIpcListeners()
+    const currentTray = tray
+    tray = null
+    if (currentTray && !currentTray.isDestroyed()) {
+      currentTray.destroy()
+    }
+  })
 }
 
 export async function showDockIcon(): Promise<void> {

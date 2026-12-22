@@ -21,12 +21,21 @@ interface Props {
 const EditInfoModal: React.FC<Props> = (props) => {
   const { item, updateOverrideItem, onClose } = props
   const [values, setValues] = useState(item)
+  const [saving, setSaving] = useState(false)
   const { t } = useTranslation()
 
   const onSave = async (): Promise<void> => {
-    await updateOverrideItem(values)
-    await restartCore()
-    onClose()
+    if (saving) return
+    setSaving(true)
+    try {
+      await updateOverrideItem(values)
+      await restartCore()
+      onClose()
+    } catch (e) {
+      alert(e)
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -74,10 +83,10 @@ const EditInfoModal: React.FC<Props> = (props) => {
           </SettingItem>
         </ModalBody>
         <ModalFooter>
-          <Button size="sm" variant="light" onPress={onClose}>
+          <Button size="sm" variant="light" isDisabled={saving} onPress={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button size="sm" color="primary" onPress={onSave}>
+          <Button size="sm" color="primary" isDisabled={saving} isLoading={saving} onPress={onSave}>
             {t('common.save')}
           </Button>
         </ModalFooter>

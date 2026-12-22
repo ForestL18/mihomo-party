@@ -24,7 +24,6 @@ import {
   writeTheme
 } from '@renderer/utils/ipc'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import debounce from '@renderer/utils/debounce'
 import { platform } from '@renderer/utils/init'
 import { useTheme } from 'next-themes'
 import { IoMdCloudDownload } from 'react-icons/io'
@@ -280,9 +279,9 @@ const GeneralConfig: React.FC = () => {
             onValueChange={async (v) => {
               await patchAppConfig({ showFloatingWindow: v })
               if (v) {
-                showFloatingWindow()
+                await showFloatingWindow()
               } else {
-                closeFloatingWindow()
+                await closeFloatingWindow()
               }
             }}
           />
@@ -307,9 +306,9 @@ const GeneralConfig: React.FC = () => {
                 onValueChange={async (v) => {
                   await patchAppConfig({ disableTray: v })
                   if (v) {
-                    closeTrayIcon()
+                    await closeTrayIcon()
                   } else {
-                    showTrayIcon()
+                    await showTrayIcon()
                   }
                 }}
               />
@@ -363,7 +362,7 @@ const GeneralConfig: React.FC = () => {
             size="sm"
             isSelected={useWindowFrame}
             isDisabled={isRelaunching}
-            onValueChange={debounce(async (v) => {
+            onValueChange={async (v) => {
               if (isRelaunching) return
               setIsRelaunching(true)
               try {
@@ -373,7 +372,7 @@ const GeneralConfig: React.FC = () => {
                 alert(e)
                 setIsRelaunching(false)
               }
-            }, 1000)}
+            }}
           />
         </SettingItem>
         <SettingItem title={t('settings.backgroundColor')} divider>

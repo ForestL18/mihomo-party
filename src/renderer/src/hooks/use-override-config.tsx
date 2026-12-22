@@ -3,6 +3,7 @@ import useSWR from 'swr'
 import {
   getOverrideConfig,
   setOverrideConfig as set,
+  reorderOverrides as reorder,
   addOverrideItem as add,
   removeOverrideItem as remove,
   updateOverrideItem as update
@@ -11,6 +12,7 @@ import {
 interface OverrideConfigContextType {
   overrideConfig: IOverrideConfig | undefined
   setOverrideConfig: (config: IOverrideConfig) => Promise<void>
+  reorderOverrides: (ids: string[]) => Promise<void>
   mutateOverrideConfig: () => void
   addOverrideItem: (item: Partial<IOverrideItem>) => Promise<void>
   updateOverrideItem: (item: IOverrideItem) => Promise<void>
@@ -27,6 +29,16 @@ export const OverrideConfigProvider: React.FC<{ children: ReactNode }> = ({ chil
   const setOverrideConfig = async (config: IOverrideConfig): Promise<void> => {
     try {
       await set(config)
+    } catch (e) {
+      alert(e)
+    } finally {
+      mutateOverrideConfig()
+    }
+  }
+
+  const reorderOverrides = async (ids: string[]): Promise<void> => {
+    try {
+      await reorder(ids)
     } catch (e) {
       alert(e)
     } finally {
@@ -69,6 +81,7 @@ export const OverrideConfigProvider: React.FC<{ children: ReactNode }> = ({ chil
       value={{
         overrideConfig,
         setOverrideConfig,
+        reorderOverrides,
         mutateOverrideConfig,
         addOverrideItem,
         removeOverrideItem,

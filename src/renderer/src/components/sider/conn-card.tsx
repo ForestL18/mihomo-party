@@ -65,6 +65,11 @@ const ConnCard: React.FC<Props> = (props) => {
 
   const transform = tf ? { x: tf.x, y: tf.y, scaleX: 1, scaleY: 1 } : null
   useEffect(() => {
+    let cancelled = false
+    if (platform === 'darwin' && !showTraffic && hasShowTraffic) {
+      window.electron.ipcRenderer.send('trayIconUpdate', trayIconBase64)
+      hasShowTraffic = false
+    }
     window.electron.ipcRenderer.on('mihomoTraffic', async (_e, info: IMihomoTrafficInfo) => {
       setUpload(info.up)
       setDownload(info.down)
@@ -76,8 +81,8 @@ const ConnCard: React.FC<Props> = (props) => {
         if (drawing) return
         drawing = true
         try {
-          await drawSvg(info.up, info.down)
-          hasShowTraffic = true
+          const updated = await drawSvg(info.up, info.down, () => cancelled)
+          if (updated && !cancelled) hasShowTraffic = true
         } catch {
           // ignore
         } finally {
@@ -90,6 +95,7 @@ const ConnCard: React.FC<Props> = (props) => {
       }
     })
     return (): void => {
+      cancelled = true
       window.electron.ipcRenderer.removeAllListeners('mihomoTraffic')
     }
   }, [showTraffic])
@@ -231,13 +237,19 @@ const ConnCard: React.FC<Props> = (props) => {
 
 export default ConnCard
 
-const drawSvg = async (upload: number, download: number): Promise<void> => {
-  if (upload === currentUpload && download === currentDownload) return
-  currentUpload = upload
-  currentDownload = download
+const drawSvg = async (
+  upload: number,
+  download: number,
+  isCancelled: () => boolean
+): Promise<boolean> => {
+  if (upload === currentUpload && download === currentDownload) return false
   const svg = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 36"><image height="36" width="36" href="${trayIconBase64}"/><text x="140" y="15" font-size="18" font-family="PingFang SC" font-weight="bold" text-anchor="end">${calcTraffic(upload)}/s</text><text x="140" y="34" font-size="18" font-family="PingFang SC" font-weight="bold" text-anchor="end">${calcTraffic(download)}/s</text></svg>`
   const image = await loadImage(svg)
+  if (isCancelled()) return false
+  currentUpload = upload
+  currentDownload = download
   window.electron.ipcRenderer.send('trayIconUpdate', image)
+  return true
 }
 
 const loadImage = (url: string): Promise<string> => {

@@ -42,6 +42,7 @@ export interface StagedProfile {
   workDir: string
   logLevel?: IMihomoConfig['log-level']
   tun?: IMihomoConfig['tun']
+  baseRevision: number
 }
 
 let pendingGenerate = Promise.resolve()
@@ -55,7 +56,7 @@ function serializeGenerate<T>(operation: () => Promise<T>): Promise<T> {
   return result
 }
 
-async function buildProfile(): Promise<Omit<StagedProfile, 'temp'>> {
+async function buildProfile(): Promise<Omit<StagedProfile, 'temp' | 'baseRevision'>> {
   const { current } = await getProfileConfig()
   const { diffWorkDir = false } = await getAppConfig()
   const currentProfile = await overrideProfile(current, await getProfile(current))
@@ -80,6 +81,7 @@ async function buildProfile(): Promise<Omit<StagedProfile, 'temp'>> {
 // Write a candidate runtime config to a unique temp file for validation without
 // touching work/config.yaml or live group/provider metadata.
 export async function stageProfile(): Promise<StagedProfile> {
+  const baseRevision = runtimeRevision
   const built = await buildProfile()
   const temp = built.target + '.' + randomUUID()
   try {
@@ -88,7 +90,7 @@ export async function stageProfile(): Promise<StagedProfile> {
     await rm(temp, { force: true }).catch(() => {})
     throw error
   }
-  return { ...built, temp }
+  return { ...built, temp, baseRevision }
 }
 
 export async function discardStagedProfile(staged: StagedProfile): Promise<void> {
@@ -102,13 +104,23 @@ export function withRuntimePublish<T>(
   operation: () => Promise<T>
 ): Promise<T> {
   return serializeGenerate(async () => {
+    let profileToPublish = staged.profile
+    let targetToPublish = staged.target
     try {
-      await rename(staged.temp, staged.target)
+      // If a config patch called generateProfile() while checkProfile()/stopCurrent()
+      // ran, refresh the staged file so newer settings are not reverted on publish.
+      if (runtimeRevision !== staged.baseRevision) {
+        const fresh = await buildProfile()
+        profileToPublish = fresh.profile
+        targetToPublish = fresh.target
+        await writeFile(staged.temp, yaml.stringify(fresh.profile))
+      }
+      await rename(staged.temp, targetToPublish)
     } catch (error) {
       await rm(staged.temp, { force: true }).catch(() => {})
       throw error
     }
-    rememberProfile(staged.profile, staged.target)
+    rememberProfile(profileToPublish, targetToPublish)
     return await operation()
   })
 }
@@ -162,14 +174,22 @@ function rememberProfile(profile: IMihomoConfig, target: string): void {
 }
 
 async function prepareProfileWorkDir(current: string | undefined): Promise<void> {
-  if (!existsSync(mihomoProfileWorkDir(current))) {
-    await mkdir(mihomoProfileWorkDir(current), { recursive: true })
-  }
+  await mkdir(mihomoProfileWorkDir(current), { recursive: true })
   const copy = async (file: string): Promise<void> => {
     const targetPath = path.join(mihomoProfileWorkDir(current), file)
     const sourcePath = path.join(mihomoWorkDir(), file)
     if (!existsSync(targetPath) && existsSync(sourcePath)) {
-      await copyFile(sourcePath, targetPath)
+      const tempPath = `${targetPath}.${randomUUID()}`
+      try {
+        await copyFile(sourcePath, tempPath)
+        if (!existsSync(targetPath)) {
+          await rename(tempPath, targetPath)
+        } else {
+          await rm(tempPath, { force: true }).catch(() => {})
+        }
+      } catch {
+        await rm(tempPath, { force: true }).catch(() => {})
+      }
     }
   }
   await Promise.all([

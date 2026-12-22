@@ -23,6 +23,7 @@ import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-c
 import { useTranslation } from 'react-i18next'
 
 const GROUP_EXPAND_STATE_KEY = 'proxy_group_expand_state'
+const inFlightIcons = new Set<string>()
 
 // 自定义 hook 用于管理展开状态
 const useProxyState = (groups: IMihomoMixedGroup[]): {
@@ -79,8 +80,9 @@ const Proxies: React.FC = () => {
   
   const [cols, setCols] = useState(1)
   const { virtuosoRef, isOpen, setIsOpen, onScroll } = useProxyState(groups)
-  const [delaying, setDelaying] = useState(Array(groups.length).fill(false))
+  const [delaying, setDelaying] = useState<Record<string, boolean>>({})
   const [searchValue, setSearchValue] = useState(Array(groups.length).fill(''))
+  const proxyChangeQueueRef = useRef(Promise.resolve())
   const { groupCounts, allProxies } = useMemo(() => {
     const groupCounts: number[] = []
     const allProxies: (IMihomoProxy | IMihomoGroup)[][] = []
@@ -113,64 +115,70 @@ const Proxies: React.FC = () => {
     return { groupCounts, allProxies }
   }, [groups, isOpen, proxyDisplayOrder, cols, searchValue])
 
-  const onChangeProxy = useCallback(async (group: string, proxy: string): Promise<void> => {
-    await mihomoChangeProxy(group, proxy)
-    if (autoCloseConnection) {
-      await mihomoCloseAllConnections()
-    }
-    mutate()
-  }, [autoCloseConnection, mutate])
+  const onChangeProxy = useCallback(
+    (group: string, proxy: string): Promise<void> => {
+      const next = proxyChangeQueueRef.current.then(async () => {
+        await mihomoChangeProxy(group, proxy)
+        if (autoCloseConnection) {
+          await mihomoCloseAllConnections()
+        }
+        mutate()
+      })
+      proxyChangeQueueRef.current = next.catch(() => {})
+      return next
+    },
+    [autoCloseConnection, mutate]
+  )
 
   const onProxyDelay = useCallback(async (proxy: string, url?: string, providerName?: string): Promise<IMihomoDelay> => {
       return await mihomoProxyDelay(proxy, url, providerName)
     }, [])
 
-  const onGroupDelay = useCallback(async (index: number): Promise<void> => {
-    if (allProxies[index].length === 0) {
-      setIsOpen((prev) => {
-        const newOpen = [...prev]
-        newOpen[index] = true
-        return newOpen
-      })
-    }
-    setDelaying((prev) => {
-      const newDelaying = [...prev]
-      newDelaying[index] = true
-      return newDelaying
-    })
-
-    try {
-      // 限制并发数量
-      const result: Promise<void>[] = []
-      const runningList: Promise<void>[] = []
-      for (const proxy of allProxies[index]) {
-        const promise = Promise.resolve().then(async () => {
-          try {
-            await mihomoProxyDelay(proxy.name, groups[index].testUrl, proxy['provider-name'])
-          } catch {
-            // ignore
-          } finally {
-            mutate()
-          }
+  const onGroupDelay = useCallback(
+    async (index: number): Promise<void> => {
+      const targetGroup = groups[index]
+      if (!targetGroup) return
+      const groupName = targetGroup.name
+      const targetProxies = allProxies[index] ?? []
+      if (targetProxies.length === 0) {
+        setIsOpen((prev) => {
+          const newOpen = [...prev]
+          newOpen[index] = true
+          return newOpen
         })
-        result.push(promise)
-        const running = promise.then(() => {
-          runningList.splice(runningList.indexOf(running), 1)
-        })
-        runningList.push(running)
-        if (runningList.length >= (delayTestConcurrency || 50)) {
-          await Promise.race(runningList)
-        }
       }
-      await Promise.all(result)
-    } finally {
-      setDelaying((prev) => {
-        const newDelaying = [...prev]
-        newDelaying[index] = false
-        return newDelaying
-      })
-    }
-  }, [allProxies, groups, delayTestConcurrency, mutate])
+      setDelaying((prev) => ({ ...prev, [groupName]: true }))
+
+      try {
+        // 限制并发数量
+        const result: Promise<void>[] = []
+        const runningList: Promise<void>[] = []
+        for (const proxy of targetProxies) {
+          const promise = Promise.resolve().then(async () => {
+            try {
+              await mihomoProxyDelay(proxy.name, targetGroup.testUrl, proxy['provider-name'])
+            } catch {
+              // ignore
+            } finally {
+              mutate()
+            }
+          })
+          result.push(promise)
+          const running = promise.then(() => {
+            runningList.splice(runningList.indexOf(running), 1)
+          })
+          runningList.push(running)
+          if (runningList.length >= (delayTestConcurrency || 50)) {
+            await Promise.race(runningList)
+          }
+        }
+        await Promise.all(result)
+      } finally {
+        setDelaying((prev) => ({ ...prev, [groupName]: false }))
+      }
+    },
+    [allProxies, groups, delayTestConcurrency, mutate]
+  )
 
   const calcCols = useCallback((): number => {
     if (proxyCols !== 'auto') {
@@ -271,16 +279,23 @@ const Proxies: React.FC = () => {
               return proxy ? `${groupIndex}-${proxy.name}` : `${groupIndex}-${index}`
             }}
             groupContent={(index) => {
+              const groupIcon = groups[index]?.icon
               if (
-                groups[index] &&
-                groups[index].icon &&
-                groups[index].icon.startsWith('http') &&
-                !localStorage.getItem(groups[index].icon)
+                groupIcon &&
+                groupIcon.startsWith('http') &&
+                !localStorage.getItem(groupIcon) &&
+                !inFlightIcons.has(groupIcon)
               ) {
-                getImageDataURL(groups[index].icon).then((dataURL) => {
-                  localStorage.setItem(groups[index].icon, dataURL)
-                  mutate()
-                })
+                inFlightIcons.add(groupIcon)
+                getImageDataURL(groupIcon)
+                  .then((dataURL) => {
+                    localStorage.setItem(groupIcon, dataURL)
+                    mutate()
+                  })
+                  .catch(() => {})
+                  .finally(() => {
+                    inFlightIcons.delete(groupIcon)
+                  })
               }
               return groups[index] ? (
                 <div
@@ -383,9 +398,9 @@ const Proxies: React.FC = () => {
                             <FaLocationCrosshairs className="text-lg text-foreground-500" />
                           </Button>
                           <Button
-                              title={t('proxies.delay.test')}
+                            title={t('proxies.delay.test')}
                             variant="light"
-                            isLoading={delaying[index]}
+                            isLoading={!!delaying[groups[index].name]}
                             size="sm"
                             isIconOnly
                             onPress={() => {

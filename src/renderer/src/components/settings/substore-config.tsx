@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { Button, Input, Switch } from '@heroui/react'
@@ -9,7 +9,6 @@ import {
   stopSubStoreBackendServer
 } from '@renderer/utils/ipc'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import debounce from '@renderer/utils/debounce'
 import { isValidCron } from 'cron-validator'
 import { useTranslation } from 'react-i18next'
 
@@ -28,9 +27,24 @@ const SubStoreConfig: React.FC = () => {
   } = appConfig || {}
 
   const [customSubStoreUrlValue, setCustomSubStoreUrlValue] = useState(customSubStoreUrl)
-  const setCustomSubStoreUrl = debounce(async (v: string) => {
-    await patchAppConfig({ customSubStoreUrl: v })
-  }, 500)
+  const customUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    if (!customUrlTimerRef.current && customSubStoreUrl !== undefined) {
+      setCustomSubStoreUrlValue(customSubStoreUrl)
+    }
+  }, [customSubStoreUrl])
+  useEffect(() => {
+    return (): void => {
+      if (customUrlTimerRef.current) clearTimeout(customUrlTimerRef.current)
+    }
+  }, [])
+  const setCustomSubStoreUrl = (v: string): void => {
+    if (customUrlTimerRef.current) clearTimeout(customUrlTimerRef.current)
+    customUrlTimerRef.current = setTimeout(() => {
+      customUrlTimerRef.current = null
+      void patchAppConfig({ customSubStoreUrl: v })
+    }, 500)
+  }
   const [subStoreBackendSyncCronValue, setSubStoreBackendSyncCronValue] =
     useState(subStoreBackendSyncCron)
   const [subStoreBackendDownloadCronValue, setSubStoreBackendDownloadCronValue] = useState(

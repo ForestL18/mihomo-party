@@ -14,12 +14,26 @@ const CSSEditorModal: React.FC<Props> = (props) => {
   const { t } = useTranslation()
   const { theme, onCancel, onConfirm } = props
   const [currData, setCurrData] = useState('')
+  const [loaded, setLoaded] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
+    let cancelled = false
+    setLoaded(false)
     if (theme) {
-      readTheme(theme).then((css) => {
-        setCurrData(css)
-      })
+      void readTheme(theme)
+        .then((css) => {
+          if (!cancelled) {
+            setCurrData(css)
+            setLoaded(true)
+          }
+        })
+        .catch((error) => {
+          if (!cancelled) alert(error)
+        })
+    }
+    return (): void => {
+      cancelled = true
     }
   }, [theme])
 
@@ -39,14 +53,29 @@ const CSSEditorModal: React.FC<Props> = (props) => {
           <BaseEditor
             language="css"
             value={currData}
+            readOnly={!loaded}
             onChange={(value) => setCurrData(value || '')}
           />
         </ModalBody>
         <ModalFooter className="pt-0">
-          <Button size="sm" variant="light" onPress={onCancel}>
+          <Button size="sm" variant="light" isDisabled={saving} onPress={onCancel}>
             {t('common.cancel')}
           </Button>
-          <Button size="sm" color="primary" onPress={() => onConfirm(currData)}>
+          <Button
+            size="sm"
+            color="primary"
+            isDisabled={!loaded || saving}
+            isLoading={saving}
+            onPress={async () => {
+              if (!loaded || saving) return
+              setSaving(true)
+              try {
+                await onConfirm(currData)
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
             {t('common.confirm')}
           </Button>
         </ModalFooter>

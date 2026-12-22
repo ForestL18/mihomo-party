@@ -30,8 +30,8 @@ const SubStore: React.FC = () => {
     getPort().catch((error) => alert(error))
   }, [useCustomSubStore])
 
-  if (!useCustomSubStore && !backendPort) return null
-  if (!frontendPort) return null
+  if (!isUpdating && !useCustomSubStore && !backendPort) return null
+  if (!isUpdating && !frontendPort) return null
   return (
     <>
       <BasePage
@@ -46,7 +46,9 @@ const SubStore: React.FC = () => {
               className="app-nodrag"
               variant="light"
               isLoading={isUpdating}
+              isDisabled={isUpdating}
               onPress={async () => {
+                if (isUpdating) return
                 try {
                   new Notification(t('substore.updating'))
                   setIsUpdating(true)
@@ -75,6 +77,7 @@ const SubStore: React.FC = () => {
               size="sm"
               className="app-nodrag"
               variant="light"
+              isDisabled={!frontendPort || (!useCustomSubStore && !backendPort)}
               onPress={() => {
                 open(
                   `http://127.0.0.1:${frontendPort}?api=${useCustomSubStore ? customSubStoreUrl : `http://127.0.0.1:${backendPort}`}`
@@ -86,11 +89,13 @@ const SubStore: React.FC = () => {
           </div>
         }
       >
-        <iframe
-          className="w-full h-full"
-          allow="clipboard-write; clipboard-read"
-          src={`http://127.0.0.1:${frontendPort}?api=${useCustomSubStore ? customSubStoreUrl : `http://127.0.0.1:${backendPort}`}`}
-        />
+        {!!frontendPort && (useCustomSubStore || !!backendPort) && (
+          <iframe
+            className="w-full h-full"
+            allow="clipboard-write; clipboard-read"
+            src={`http://127.0.0.1:${frontendPort}?api=${useCustomSubStore ? customSubStoreUrl : `http://127.0.0.1:${backendPort}`}`}
+          />
+        )}
       </BasePage>
     </>
   )

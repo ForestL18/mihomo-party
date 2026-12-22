@@ -50,6 +50,22 @@ const Sniffer: React.FC = () => {
     skipDstAddress,
     skipSrcAddress
   })
+
+  React.useEffect(() => {
+    if (controledMihomoConfig && !changed) {
+      originSetValues({
+        parsePureIP,
+        forceDNSMapping,
+        overrideDestination,
+        sniff,
+        skipDomain,
+        forceDomain,
+        skipDstAddress,
+        skipSrcAddress
+      })
+    }
+  }, [controledMihomoConfig, changed])
+
   const setValues = (v: typeof values): void => {
     originSetValues(v)
     setChanged(true)

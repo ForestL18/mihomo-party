@@ -23,7 +23,8 @@ import {
   defaultProfileConfig
 } from './template'
 import yaml from 'yaml'
-import { mkdir, writeFile, copyFile, rm, readdir } from 'fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile, copyFile, rm, readdir, rename } from 'fs/promises'
 import { existsSync } from 'fs'
 import path from 'path'
 import { startSubStoreBackendServer, startSubStoreFrontendServer } from '../resolve/server'
@@ -35,49 +36,42 @@ import {
 } from '../config'
 import { app } from 'electron'
 
-async function initDirs(): Promise<void> {
-  if (!existsSync(dataDir())) {
-    await mkdir(dataDir())
-  }
-  if (!existsSync(themesDir())) {
-    await mkdir(themesDir())
-  }
-  if (!existsSync(profilesDir())) {
-    await mkdir(profilesDir())
-  }
-  if (!existsSync(overrideDir())) {
-    await mkdir(overrideDir())
-  }
-  if (!existsSync(mihomoWorkDir())) {
-    await mkdir(mihomoWorkDir())
-  }
-  if (!existsSync(logDir())) {
-    await mkdir(logDir())
-  }
-  if (!existsSync(mihomoTestDir())) {
-    await mkdir(mihomoTestDir())
-  }
-  if (!existsSync(subStoreDir())) {
-    await mkdir(subStoreDir())
+async function writeAtomicIfMissing(file: string, content: string): Promise<void> {
+  if (existsSync(file)) return
+  const temp = `${file}.${randomUUID()}`
+  try {
+    await writeFile(temp, content, 'utf-8')
+    if (!existsSync(file)) {
+      await rename(temp, file)
+    } else {
+      await rm(temp, { force: true }).catch(() => {})
+    }
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
   }
 }
 
+async function initDirs(): Promise<void> {
+  await mkdir(dataDir(), { recursive: true })
+  await mkdir(themesDir(), { recursive: true })
+  await mkdir(profilesDir(), { recursive: true })
+  await mkdir(overrideDir(), { recursive: true })
+  await mkdir(mihomoWorkDir(), { recursive: true })
+  await mkdir(logDir(), { recursive: true })
+  await mkdir(mihomoTestDir(), { recursive: true })
+  await mkdir(subStoreDir(), { recursive: true })
+}
+
 async function initConfig(): Promise<void> {
-  if (!existsSync(appConfigPath())) {
-    await writeFile(appConfigPath(), yaml.stringify(defaultConfig))
-  }
-  if (!existsSync(profileConfigPath())) {
-    await writeFile(profileConfigPath(), yaml.stringify(defaultProfileConfig))
-  }
-  if (!existsSync(overrideConfigPath())) {
-    await writeFile(overrideConfigPath(), yaml.stringify(defaultOverrideConfig))
-  }
-  if (!existsSync(profilePath('default'))) {
-    await writeFile(profilePath('default'), yaml.stringify(defaultProfile))
-  }
-  if (!existsSync(controledMihomoConfigPath())) {
-    await writeFile(controledMihomoConfigPath(), yaml.stringify(defaultControledMihomoConfig))
-  }
+  await writeAtomicIfMissing(appConfigPath(), yaml.stringify(defaultConfig))
+  await writeAtomicIfMissing(profileConfigPath(), yaml.stringify(defaultProfileConfig))
+  await writeAtomicIfMissing(overrideConfigPath(), yaml.stringify(defaultOverrideConfig))
+  await writeAtomicIfMissing(profilePath('default'), yaml.stringify(defaultProfile))
+  await writeAtomicIfMissing(
+    controledMihomoConfigPath(),
+    yaml.stringify(defaultControledMihomoConfig)
+  )
 }
 
 async function initFiles(): Promise<void> {

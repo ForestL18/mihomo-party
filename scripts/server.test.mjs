@@ -14,7 +14,11 @@ const dir = await mkdtemp(join(tmpdir(), 'party-server-'))
 const log = join(dir, 'worker.log')
 const mocks = {
   '../config': `
-    export const getAppConfig = async () => ({sysProxy: {mode: 'auto', host: '127.0.0.1'}})
+    export const getAppConfig = async () => globalThis.serverAppConfig ?? ({sysProxy: {mode: 'auto', host: '127.0.0.1'}})
+    export const patchAppConfig = async (patch) => {
+      if (globalThis.serverPatchAppConfig) return await globalThis.serverPatchAppConfig(patch)
+      if (globalThis.serverAppConfig) Object.assign(globalThis.serverAppConfig, patch)
+    }
     export const getControledMihomoConfig = async () => ({'mixed-port': 1234})
   `,
   '../utils/dirs': `
@@ -27,8 +31,12 @@ const mocks = {
     export const nativeImage = { createFromPath: () => ({ toDataURL: () => '' }) }
     export const net = { isOnline: () => globalThis.proxyFixture.online }
   `,
-  '@mihomo-party/sysproxy':
-    'export const triggerManualProxy = () => {}, triggerAutoProxy = () => {}',
+  '@mihomo-party/sysproxy': `
+    export const triggerManualProxy = () => {}
+    export const triggerAutoProxy = () => {
+      if (globalThis.proxyFixture?.failNative) throw new Error(globalThis.proxyFixture.failNative)
+    }
+  `,
   child_process: `
     export const execFileSync = () => {}
     export const execFile = (_file, args, done) => globalThis.proxyFixture.exec(args, done)
@@ -183,4 +191,78 @@ test('Sub-Store logs go to the file only, including worker stderr', async (t) =>
   for (const stream of streams) {
     assert(!stream.mock.calls.some((call) => String(call.arguments[0]).includes('worker-marker-')))
   }
+})
+
+test('setSysProxyEnabled and toggleSysProxy serialize OS changes with appConfig.sysProxy.enable', async (t) => {
+  const sysproxy = await import('../src/main/sys/sysproxy.ts')
+  const state = proxyFixture(t)
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'auto', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+    delete globalThis.serverPatchAppConfig
+  })
+  const patchOrder = []
+  globalThis.serverPatchAppConfig = async (patch) => {
+    if (patch.sysProxy) {
+      globalThis.serverAppConfig.sysProxy = {
+        ...globalThis.serverAppConfig.sysProxy,
+        ...patch.sysProxy
+      }
+      patchOrder.push(globalThis.serverAppConfig.sysProxy.enable)
+    }
+  }
+
+  state.entered = Promise.withResolvers()
+  state.delay = 'pac'
+  const first = sysproxy.setSysProxyEnabled(true)
+  const finish = await state.entered.promise
+  const second = sysproxy.toggleSysProxy()
+  finish()
+  const [res1, res2] = await Promise.all([first, second])
+  assert.equal(res1, true)
+  assert.equal(res2, false)
+  assert.deepEqual(patchOrder, [true, false])
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(server.pacPort, 0)
+})
+
+test('pauseSysProxyRetry cancels pending offline retries during shutdown', async (t) => {
+  const sysproxy = await import('../src/main/sys/sysproxy.ts')
+  const state = proxyFixture(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => sysproxy.pauseSysProxyRetry(false))
+
+  state.online = false
+  await triggerSysProxy(true)
+  sysproxy.pauseSysProxyRetry(true)
+  state.online = true
+  t.mock.timers.tick(10_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(state.calls, [])
+  assert.equal(server.pacPort, 0)
+})
+
+test('startPacServer stops PAC cleanly when OS sysproxy enable fails', async (t) => {
+  const state = proxyFixture(t)
+  state.failNative = 'native auto proxy failed'
+  state.exec = ([command], done) => {
+    state.calls.push(command)
+    if (command === 'pac') return done(new Error('sysproxy.exe failed'))
+    done(null, '')
+  }
+  await assert.rejects(triggerSysProxy(true), /native auto proxy failed/)
+  assert.equal(server.pacPort, 0)
+})
+
+test('Sub-Store ports reset to 0 on stop and ensureFrontendPort returns 0 when disabled', async (t) => {
+  globalThis.serverAppConfig = { useSubStore: false, sysProxy: { mode: 'auto', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+  assert.equal(await server.ensureBackendPort(), 0)
+  assert.equal(await server.ensureFrontendPort(), 0)
+  await server.stopSubStoreBackendServer()
+  assert.equal(server.subStorePort, 0)
+  await server.stopSubStoreFrontendServer()
+  assert.equal(server.subStoreFrontendPort, 0)
 })

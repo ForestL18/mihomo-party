@@ -7,7 +7,7 @@ import { getAppConfig } from './app'
 import { defaultControledMihomoConfig } from '../utils/template'
 import { deepMerge } from '../utils/merge'
 
-let controledMihomoConfig: Partial<IMihomoConfig> // mihomo.yaml
+let controledMihomoConfig: Partial<IMihomoConfig> | undefined // mihomo.yaml
 let pendingControledWrite = Promise.resolve()
 
 function commitControled<T>(action: () => Promise<T>): Promise<T> {
@@ -30,7 +30,7 @@ async function writeAtomic(file: string, content: string): Promise<void> {
   }
 }
 
-export async function getControledMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
+async function readControledMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
   if (force || !controledMihomoConfig) {
     const data = await readFile(controledMihomoConfigPath(), 'utf-8')
     controledMihomoConfig = yaml.parse(data, { merge: true }) || defaultControledMihomoConfig
@@ -40,13 +40,20 @@ export async function getControledMihomoConfig(force = false): Promise<Partial<I
   return controledMihomoConfig
 }
 
+export function getControledMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
+  if (!force && controledMihomoConfig && typeof controledMihomoConfig === 'object') {
+    return Promise.resolve(controledMihomoConfig)
+  }
+  return commitControled(() => readControledMihomoConfig(force))
+}
+
 export function patchControledMihomoConfig(
   patch: Partial<IMihomoConfig>,
   options: { skipGenerate?: boolean } = {}
 ): Promise<void> {
   return commitControled(async () => {
     const { useNameserverPolicy, controlDns = true, controlSniff = true } = await getAppConfig()
-    const current = structuredClone(await getControledMihomoConfig())
+    const current = structuredClone(await readControledMihomoConfig())
     if (!controlDns) {
       delete current.dns
       delete current.hosts
@@ -88,4 +95,10 @@ export function patchControledMihomoConfig(
 
 export function flushControledMihomoConfig(): Promise<void> {
   return pendingControledWrite
+}
+
+export function resetControledMihomoConfigCache(): Promise<void> {
+  return commitControled(async () => {
+    controledMihomoConfig = undefined
+  })
 }

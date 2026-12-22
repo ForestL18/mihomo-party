@@ -83,6 +83,7 @@ const services = `
   export const flushAppConfig=async()=>{ await state().flush?.('app') }
   export const flushControledMihomoConfig=async()=>{ await state().flush?.('controled') }
   export const flushOverrideConfig=async()=>{ await state().flush?.('override') }
+  export const flushProfileConfig=async()=>{ await state().flush?.('profile') }
   export const flushSysProxy=async()=>{ await state().flush?.('sysproxy') }
   export const app={isPackaged:true, exit:()=>state().quits++}
   export const dialog={showErrorBox:(_,message)=>state().dialogs.push(message)}
@@ -604,7 +605,7 @@ test('quitWithoutCore does not abort an earlier queued restart when light mode i
     flushed.push(name)
   }
   await manager.quitWithoutCore()
-  assert.deepEqual(flushed, ['app', 'controled', 'override', 'sysproxy'])
+  assert.deepEqual(flushed, ['app', 'controled', 'override', 'profile', 'sysproxy'])
   assert.equal(state.quits, 1)
 })
 
@@ -796,6 +797,93 @@ test('stopCore cleans up external-upgrade orphans and blocks late unlinkDir', as
   assert.equal(state.orphanChecks.length, 1)
   assert.equal(state.children.length, 1)
   assert(!manager.hasRunningCore())
+})
+
+test('external /upgrade addDir alone during upgradeCore download still triggers orphan cleanup before install', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  state.orphanChecks.length = 0
+
+  const entered = Promise.withResolvers()
+  const releaseDownload = Promise.withResolvers()
+  state.prepareUpgrade = async (opts) => {
+    entered.resolve()
+    await releaseDownload.promise
+    return {
+      core: opts.core,
+      version: 'v1.19.35',
+      tempDir: state.dir + '/up',
+      binaryPath: state.dir + '/up/mihomo'
+    }
+  }
+
+  const upgrading = manager.upgradeCore()
+  await entered.promise
+  // Only addDir arrives before download finishes (external /upgrade still in progress).
+  state.watchers.addDir[0]()
+  releaseDownload.resolve()
+  await upgrading
+
+  assert.equal(state.orphanChecks.length, 1)
+  assert.equal(state.events.indexOf('stop-orphan') < state.events.indexOf('install'), true)
+})
+
+test('manualGrantCorePermition rejects while upgradeCore is active and serializes with lifecycle operations', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+
+  const entered = Promise.withResolvers()
+  const releaseDownload = Promise.withResolvers()
+  state.prepareUpgrade = async (opts) => {
+    entered.resolve()
+    await releaseDownload.promise
+    return {
+      core: opts.core,
+      version: 'v1.19.35',
+      tempDir: state.dir + '/up',
+      binaryPath: state.dir + '/up/mihomo'
+    }
+  }
+
+  const upgrading = manager.upgradeCore()
+  await entered.promise
+  await assert.rejects(manager.manualGrantCorePermition(), /Core upgrade in progress/i)
+  releaseDownload.resolve()
+  await upgrading
+})
+
+test('patchControledAndRestart serializes config patch and restart atomically inside exclusive queue', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.controledPatches.length = 0
+
+  await Promise.all([
+    manager.patchControledAndRestart({ tun: { enable: true } }),
+    manager.patchControledAndRestart({ dns: { enable: true } })
+  ])
+
+  assert.equal(state.controledPatches.length, 2)
+  assert.equal(state.controled.tun.enable, true)
+  assert.equal(state.controled.dns.enable, true)
+  assert.equal(state.children.length, 3)
+  assert.equal(state.children[2].exitCode, null)
+})
+
+test('stopCore skips macOS recoverDNS when no core was ever running and DNS was never altered', async (t) => {
+  const state = await fixture(t)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+
+  const commands = []
+  state.exec = (cmd, cb) => {
+    commands.push(cmd)
+    cb(null, { stdout: '' })
+  }
+
+  await manager.stopCore()
+  assert.deepEqual(commands, [])
 })
 
 test('external /upgrade on a resumed native-light core stops attached core, cleans orphans, and starts a managed replacement', async (t) => {

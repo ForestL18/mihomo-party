@@ -3,7 +3,7 @@ import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { mihomoUpgradeGeo } from '@renderer/utils/ipc'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { IoMdRefresh } from 'react-icons/io'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +27,19 @@ const GeoData: React.FC = () => {
   const [asnInput, setAsnInput] = useState(geoxUrl.asn)
   const [updating, setUpdating] = useState(false)
 
+  useEffect(() => {
+    setGeoIpInput(geoxUrl.geoip)
+  }, [geoxUrl.geoip])
+  useEffect(() => {
+    setGeositeInput(geoxUrl.geosite)
+  }, [geoxUrl.geosite])
+  useEffect(() => {
+    setMmdbInput(geoxUrl.mmdb)
+  }, [geoxUrl.mmdb])
+  useEffect(() => {
+    setAsnInput(geoxUrl.asn)
+  }, [geoxUrl.asn])
+
   return (
     <SettingCard>
       <SettingItem title={t('resources.geoData.geoip')} divider>
@@ -37,7 +50,7 @@ const GeoData: React.FC = () => {
               color="primary"
               className="mr-2"
               onPress={() => {
-                patchControledMihomoConfig({ 'geox-url': { ...geoxUrl, geoip: geoipInput } })
+                void patchControledMihomoConfig({ 'geox-url': { geoip: geoipInput } })
               }}
             >
               {t('common.confirm')}
@@ -54,7 +67,7 @@ const GeoData: React.FC = () => {
               color="primary"
               className="mr-2"
               onPress={() => {
-                patchControledMihomoConfig({ 'geox-url': { ...geoxUrl, geosite: geositeInput } })
+                void patchControledMihomoConfig({ 'geox-url': { geosite: geositeInput } })
               }}
             >
               {t('common.confirm')}
@@ -71,7 +84,7 @@ const GeoData: React.FC = () => {
               color="primary"
               className="mr-2"
               onPress={() => {
-                patchControledMihomoConfig({ 'geox-url': { ...geoxUrl, mmdb: mmdbInput } })
+                void patchControledMihomoConfig({ 'geox-url': { mmdb: mmdbInput } })
               }}
             >
               {t('common.confirm')}
@@ -88,7 +101,7 @@ const GeoData: React.FC = () => {
               color="primary"
               className="mr-2"
               onPress={() => {
-                patchControledMihomoConfig({ 'geox-url': { ...geoxUrl, asn: asnInput } })
+                void patchControledMihomoConfig({ 'geox-url': { asn: asnInput } })
               }}
             >
               {t('common.confirm')}

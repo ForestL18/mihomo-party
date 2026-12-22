@@ -1,23 +1,11 @@
 import { app, globalShortcut, ipcMain, Notification } from 'electron'
 import { mainWindow, triggerMainWindow } from '..'
-import {
-  getAppConfig,
-  getControledMihomoConfig,
-  patchAppConfig,
-  patchControledMihomoConfig
-} from '../config'
-import { triggerSysProxy } from '../sys/sysproxy'
+import { getAppConfig, getControledMihomoConfig, patchControledMihomoConfig } from '../config'
+import { toggleSysProxy } from '../sys/sysproxy'
 import { applyCoreConfigPatch, quitWithoutCore, restartCore } from '../core/manager'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
+import { setQuitAction } from '../utils/quit-actions'
 import i18next from '../../shared/i18n'
-
-let pendingSysProxyShortcut = Promise.resolve()
-
-function serializeSysProxyShortcut(action: () => Promise<void>): Promise<void> {
-  const result = pendingSysProxyShortcut.then(action)
-  pendingSysProxyShortcut = result.catch(() => {})
-  return result
-}
 
 export async function registerShortcut(
   oldShortcut: string,
@@ -43,16 +31,12 @@ export async function registerShortcut(
     }
     case 'triggerSysProxyShortcut': {
       return globalShortcut.register(newShortcut, () => {
-        void serializeSysProxyShortcut(async () => {
-          const {
-            sysProxy: { enable }
-          } = await getAppConfig()
+        void (async (): Promise<void> => {
           try {
-            await triggerSysProxy(!enable)
-            await patchAppConfig({ sysProxy: { enable: !enable } })
+            const enabled = await toggleSysProxy()
             new Notification({
               title: i18next.t(
-                !enable
+                enabled
                   ? 'common.notification.systemProxyEnabled'
                   : 'common.notification.systemProxyDisabled'
               )
@@ -64,7 +48,7 @@ export async function registerShortcut(
           } finally {
             ipcMain.emit('updateTrayMenu')
           }
-        })
+        })()
       })
     }
     case 'triggerTunShortcut': {
@@ -152,7 +136,7 @@ export async function registerShortcut(
     }
     case 'restartAppShortcut': {
       return globalShortcut.register(newShortcut, () => {
-        app.relaunch()
+        setQuitAction(() => app.relaunch())
         app.quit()
       })
     }

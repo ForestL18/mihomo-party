@@ -5,7 +5,7 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import PacEditorModal from '@renderer/components/sysproxy/pac-editor-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { platform } from '@renderer/utils/init'
-import { openUWPTool, triggerSysProxy } from '@renderer/utils/ipc'
+import { openUWPTool, setSysProxyEnabled } from '@renderer/utils/ipc'
 import { Key, useState } from 'react'
 import React from 'react'
 import { MdDeleteForever } from 'react-icons/md'
@@ -57,7 +57,7 @@ const Sysproxy: React.FC = () => {
           ]
 
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
   const [changed, setChanged] = useState(false)
   const [values, originSetValues] = useState({
@@ -67,6 +67,18 @@ const Sysproxy: React.FC = () => {
     mode: sysProxy.mode ?? 'manual',
     pacScript: sysProxy.pacScript ?? defaultPacScript
   })
+
+  React.useEffect(() => {
+    if (appConfig?.sysProxy && !changed) {
+      originSetValues({
+        enable: appConfig.sysProxy.enable,
+        host: appConfig.sysProxy.host ?? '',
+        bypass: appConfig.sysProxy.bypass ?? defaultBypass,
+        mode: appConfig.sysProxy.mode ?? 'manual',
+        pacScript: appConfig.sysProxy.pacScript ?? defaultPacScript
+      })
+    }
+  }, [appConfig, changed])
 
   const setValues = (v: typeof values): void => {
     originSetValues(v)
@@ -93,21 +105,21 @@ const Sysproxy: React.FC = () => {
 
   const onSave = async (): Promise<void> => {
     setChanged(false)
-
-    // 保存当前的开关状态，以便在失败时恢复
-    const previousState = values.enable
-
     try {
-      await patchAppConfig({ sysProxy: values })
-      await triggerSysProxy(true)
-
-      await patchAppConfig({ sysProxy: { enable: true } })
+      await patchAppConfig({
+        sysProxy: {
+          enable: sysProxy.enable,
+          host: values.host,
+          bypass: values.bypass,
+          mode: values.mode,
+          pacScript: values.pacScript
+        }
+      })
+      await setSysProxyEnabled(true)
+      mutateAppConfig()
     } catch (e) {
-      setValues({ ...values, enable: previousState })
       setChanged(true)
       alert(e)
-
-      await patchAppConfig({ sysProxy: { enable: false } })
     }
   }
 

@@ -27,22 +27,33 @@ const RuleProvider: React.FC = () => {
     privderType: ''
   })
   useEffect(() => {
-    if (showDetails.title) {
-      const fetchProviderPath = async (name: string): Promise<void> => {
-        try {
-          const provider = await getProviderSource('rule-providers', name)
-          if (provider) {
-            setShowDetails((prev) => ({
-              ...prev,
-              show: true,
-              path: provider?.path || `rule_providers/${getHash(provider?.url)}`
-            }))
-          }
-        } catch {
-          setShowDetails((prev) => ({ ...prev, path: '' }))
+    if (!showDetails.title) return
+    let cancelled = false
+    const targetTitle = showDetails.title
+    const fetchProviderPath = async (name: string): Promise<void> => {
+      try {
+        const provider = await getProviderSource('rule-providers', name)
+        if (cancelled) return
+        if (provider) {
+          setShowDetails((prev) =>
+            prev.title === name
+              ? {
+                  ...prev,
+                  show: true,
+                  path: provider?.path || `rule_providers/${getHash(provider?.url)}`
+                }
+              : prev
+          )
+        }
+      } catch {
+        if (!cancelled) {
+          setShowDetails((prev) => (prev.title === name ? { ...prev, path: '' } : prev))
         }
       }
-      fetchProviderPath(showDetails.title)
+    }
+    void fetchProviderPath(targetTitle)
+    return (): void => {
+      cancelled = true
     }
   }, [showDetails.title])
 
@@ -70,23 +81,19 @@ const RuleProvider: React.FC = () => {
     })
     */
   }, [data])
-  const [updating, setUpdating] = useState(Array(providers.length).fill(false))
+  const [updating, setUpdating] = useState<Record<string, boolean>>({})
+  const anyUpdating = Object.values(updating).some(Boolean)
 
-  const onUpdate = async (name: string, index: number): Promise<void> => {
-    setUpdating((prev) => {
-      prev[index] = true
-      return [...prev]
-    })
+  const onUpdate = async (name: string): Promise<void> => {
+    if (updating[name]) return
+    setUpdating((prev) => ({ ...prev, [name]: true }))
     try {
       await mihomoUpdateRuleProviders(name)
       mutate()
     } catch (e) {
       alert(e)
     } finally {
-      setUpdating((prev) => {
-        prev[index] = false
-        return [...prev]
-      })
+      setUpdating((prev) => ({ ...prev, [name]: false }))
     }
   }
 
@@ -119,9 +126,10 @@ const RuleProvider: React.FC = () => {
         <Button
           size="sm"
           color="primary"
+          isDisabled={anyUpdating}
           onPress={() => {
-            providers.forEach((provider, index) => {
-              onUpdate(provider.name, index)
+            providers.forEach((provider) => {
+              void onUpdate(provider.name)
             })
           }}
         >
@@ -175,11 +183,14 @@ const RuleProvider: React.FC = () => {
                   title={t('common.updater.update')}
                   className="ml-2"
                   size="sm"
+                  isDisabled={!!updating[provider.name]}
                   onPress={() => {
-                    onUpdate(provider.name, index)
+                    void onUpdate(provider.name)
                   }}
                 >
-                  <IoMdRefresh className={`text-lg ${updating[index] ? 'animate-spin' : ''}`} />
+                  <IoMdRefresh
+                    className={`text-lg ${updating[provider.name] ? 'animate-spin' : ''}`}
+                  />
                 </Button>
               )}
             </div>

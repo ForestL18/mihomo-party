@@ -112,10 +112,21 @@ export async function groupSnapshot(previous?: string): Promise<IGroupSnapshot |
   const instance = await getAxios()
   const raw = (path: string): Promise<Buffer> =>
     instance.get<Buffer, Buffer>(path, { responseType: 'arraybuffer' })
-  const [nodes, providers] = await Promise.all([raw('/proxies'), raw('/providers/proxies')])
+  let nodes!: Buffer
+  let providers!: Buffer
+  let rev = runtimeRevision
+  let currentGroups = runtimeGroups
+  // Retry once if generateProfile/restartCore changed runtime metadata mid-fetch.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const beforeRev = runtimeRevision
+    ;[nodes, providers] = await Promise.all([raw('/proxies'), raw('/providers/proxies')])
+    rev = runtimeRevision
+    currentGroups = runtimeGroups
+    if (rev === beforeRev) break
+  }
   const revision = createHash('sha256')
     .update(mode)
-    .update(String(runtimeRevision))
+    .update(String(rev))
     .update(nodes)
     .update(providers)
     .digest('hex')
@@ -126,19 +137,23 @@ export async function groupSnapshot(previous?: string): Promise<IGroupSnapshot |
     node.extra = {}
   }
   const groups: IMihomoMixedGroup[] = []
-  runtimeGroups.forEach((group) => {
+  currentGroups.forEach((group) => {
     const { name, url } = group
     if (proxies.proxies[name] && 'all' in proxies.proxies[name] && !proxies.proxies[name].hidden) {
       const newGroup = proxies.proxies[name]
       newGroup.testUrl = url
-      const newAll = newGroup.all.map((name) => proxies.proxies[name])
+      const newAll = newGroup.all
+        .map((proxyName) => proxies.proxies[proxyName])
+        .filter((proxy): proxy is IMihomoProxy => Boolean(proxy))
       groups.push({ ...newGroup, all: newAll })
     }
   })
   if (!groups.find((group) => group.name === 'GLOBAL')) {
     const newGlobal = proxies.proxies['GLOBAL'] as IMihomoGroup
     if (!newGlobal.hidden) {
-      const newAll = newGlobal.all.map((name) => proxies.proxies[name])
+      const newAll = newGlobal.all
+        .map((proxyName) => proxies.proxies[proxyName])
+        .filter((proxy): proxy is IMihomoProxy => Boolean(proxy))
       groups.push({ ...newGlobal, all: newAll })
     }
   }
@@ -334,6 +349,9 @@ export function syncStreams(): void {
 }
 
 export function setStreamCore(level: LogLevel | null): void {
+  if (level !== coreLevel && level !== null && sockets.has('logs')) {
+    subscribe('logs', false)
+  }
   coreLevel = level
   syncStreams()
 }

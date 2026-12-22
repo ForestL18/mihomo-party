@@ -123,12 +123,16 @@ const Profiles: React.FC = () => {
     }
     return items
   }, [subs, collections])
-  const handleImport = async (): Promise<void> => {
+  const handleImport = useCallback(async (): Promise<void> => {
+    if (importing || !url.trim()) return
     setImporting(true)
-    await addProfileItem({ name: '', type: 'remote', url, useProxy })
-    setUrl('')
-    setImporting(false)
-  }
+    try {
+      await addProfileItem({ name: '', type: 'remote', url, useProxy })
+      setUrl('')
+    } finally {
+      setImporting(false)
+    }
+  }, [importing, url, useProxy, addProfileItem])
   const pageRef = useRef<HTMLDivElement>(null)
 
   const onDragEnd = async (event: DragEndEvent): Promise<void> => {
@@ -144,10 +148,10 @@ const Profiles: React.FC = () => {
 
   const handleInputKeyUp = useCallback(
     (e: KeyboardEvent<HTMLInputElement>) => {
-      if (e.key !== 'Enter' || isUrlEmpty) return
-      handleImport()
+      if (e.key !== 'Enter' || isUrlEmpty || importing) return
+      void handleImport()
     },
-    [isUrlEmpty]
+    [isUrlEmpty, importing, handleImport]
   )
 
   useEffect(() => {
@@ -210,18 +214,23 @@ const Profiles: React.FC = () => {
           className="app-nodrag"
           variant="light"
           isIconOnly
+          isDisabled={updating}
           onPress={async () => {
+            if (updating) return
             setUpdating(true)
-            for (const item of items) {
-              if (item.id === current) continue
-              if (item.type !== 'remote') continue
-              await addProfileItem(item)
+            try {
+              for (const item of items) {
+                if (item.id === current) continue
+                if (item.type !== 'remote') continue
+                await addProfileItem(item)
+              }
+              const currentItem = items.find((item) => item.id === current)
+              if (currentItem && currentItem.type === 'remote') {
+                await addProfileItem(currentItem)
+              }
+            } finally {
+              setUpdating(false)
             }
-            const currentItem = items.find((item) => item.id === current)
-            if (currentItem && currentItem.type === 'remote') {
-              await addProfileItem(currentItem)
-            }
-            setUpdating(false)
           }}
         >
           <IoMdRefresh className={`text-lg ${updating ? 'animate-spin' : ''}`} />

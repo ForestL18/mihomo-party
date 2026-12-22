@@ -49,6 +49,7 @@ import {
   flushAppConfig,
   flushControledMihomoConfig,
   flushOverrideConfig,
+  flushProfileConfig,
   getAppConfig,
   getControledMihomoConfig,
   patchAppConfig,
@@ -127,7 +128,7 @@ chokidar
   .watch(path.join(mihomoCoreDir(), 'meta-update'), { ignoreInitial: true })
   .on('addDir', (changedPath) => {
     if (!isMetaUpdateDir(changedPath)) return
-    if (!activeUpgrade && ownershipChecked && hasRunningCore()) {
+    if (ownershipChecked && hasRunningCore()) {
       externalUpgradeSeen = true
     }
   })
@@ -460,10 +461,12 @@ async function stopCurrent(reclaimOrphans = false): Promise<void> {
     await rm(detachedRecord, { force: true })
     detachedRecord = undefined
   }
-  try {
-    await recoverDNS()
-  } catch (error) {
-    log(`recover dns failed, ${error}`)
+  if (previousPid !== undefined || dnsIntent === 'public') {
+    try {
+      await recoverDNS()
+    } catch (error) {
+      log(`recover dns failed, ${error}`)
+    }
   }
 }
 
@@ -586,6 +589,7 @@ export function patchCoreRuntime(patch: Partial<IMihomoConfig>): Promise<void> {
   return exclusive(async () => {
     if (closing || handingOff) throw new Error('Core is shutting down')
     await patchMihomoConfig(patch)
+    if (patch['log-level']) setStreamCore(patch['log-level'])
     await generateProfile()
   })
 }
@@ -595,7 +599,17 @@ export function applyCoreConfigPatch(patch: Partial<IMihomoConfig>): Promise<voi
     if (closing || handingOff) throw new Error('Core is shutting down')
     await patchControledMihomoConfig(patch, { skipGenerate: true })
     await patchMihomoConfig(patch)
+    if (patch['log-level']) setStreamCore(patch['log-level'])
     await generateProfile()
+  })
+}
+
+export function patchControledAndRestart(patch: Partial<IMihomoConfig>): Promise<void> {
+  return restartCore({
+    throwOnError: true,
+    beforeRestart: async () => {
+      await patchControledMihomoConfig(patch, { skipGenerate: true })
+    }
   })
 }
 
@@ -638,6 +652,7 @@ export async function quitWithoutCore(): Promise<void> {
         flushAppConfig(),
         flushControledMihomoConfig(),
         flushOverrideConfig(),
+        flushProfileConfig(),
         flushSysProxy()
       ])
       if (closing) {
@@ -685,23 +700,27 @@ async function checkProfile(
   }
 }
 
-export async function manualGrantCorePermition(): Promise<void> {
-  const { core = 'mihomo' } = await getAppConfig()
-  const corePath = mihomoCorePath(core)
-  const execPromise = promisify(exec)
-  const execFilePromise = promisify(execFile)
-  if (process.platform === 'darwin') {
-    const shell = `chown root:admin ${corePath.replace(' ', '\\\\ ')}\nchmod +sx ${corePath.replace(' ', '\\\\ ')}`
-    const command = `do shell script "${shell}" with administrator privileges`
-    await execPromise(`osascript -e '${command}'`)
-  }
-  if (process.platform === 'linux') {
-    await execFilePromise('pkexec', [
-      'bash',
-      '-c',
-      `chown root:root "${corePath}" && chmod +sx "${corePath}"`
-    ])
-  }
+export function manualGrantCorePermition(): Promise<void> {
+  return exclusive(async () => {
+    if (closing || handingOff) throw new Error('Core is shutting down')
+    if (activeUpgrade) throw new Error('Core upgrade in progress')
+    const { core = 'mihomo' } = await getAppConfig()
+    const corePath = mihomoCorePath(core)
+    const execPromise = promisify(exec)
+    const execFilePromise = promisify(execFile)
+    if (process.platform === 'darwin') {
+      const shell = `chown root:admin ${corePath.replace(' ', '\\\\ ')}\nchmod +sx ${corePath.replace(' ', '\\\\ ')}`
+      const command = `do shell script "${shell}" with administrator privileges`
+      await execPromise(`osascript -e '${command}'`)
+    }
+    if (process.platform === 'linux') {
+      await execFilePromise('pkexec', [
+        'bash',
+        '-c',
+        `chown root:root "${corePath}" && chmod +sx "${corePath}"`
+      ])
+    }
+  })
 }
 
 export async function getDefaultDevice(): Promise<string> {

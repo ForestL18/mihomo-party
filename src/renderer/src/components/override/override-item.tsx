@@ -117,8 +117,7 @@ const OverrideItem: React.FC<Props> = (props) => {
         break
       }
       case 'delete': {
-        removeOverrideItem(info.id)
-        mutateOverrideConfig()
+        void removeOverrideItem(info.id).then(() => mutateOverrideConfig())
         break
       }
     }
@@ -186,8 +185,9 @@ const OverrideItem: React.FC<Props> = (props) => {
                     size="sm"
                     variant="light"
                     color="default"
-                    disabled={updating}
+                    isDisabled={updating}
                     onPress={async () => {
+                      if (updating) return
                       setUpdating(true)
                       try {
                         await addOverrideItem(info)

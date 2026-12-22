@@ -1,11 +1,33 @@
+import { randomUUID } from 'node:crypto'
 import { exePath, homeDir, taskDir } from '../utils/dirs'
-import { mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { exec } from 'child_process'
 import { existsSync } from 'fs'
 import { promisify } from 'util'
 import path from 'path'
 
 const appName = 'mihomo-party'
+let autoRunPending = Promise.resolve()
+
+function serializeAutoRun<T>(action: () => Promise<T>): Promise<T> {
+  const result = autoRunPending.then(action)
+  autoRunPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
+}
+
+async function writeAtomic(file: string, content: string | Buffer): Promise<void> {
+  const temp = `${file}.${randomUUID()}`
+  try {
+    await writeFile(temp, content)
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
 
 const taskXml = `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -49,7 +71,7 @@ const taskXml = `<?xml version="1.0" encoding="UTF-16"?>
 </Task>
 `
 
-export async function checkAutoRun(): Promise<boolean> {
+async function checkAutoRunInternal(): Promise<boolean> {
   if (process.platform === 'win32') {
     const execPromise = promisify(exec)
     try {
@@ -57,7 +79,7 @@ export async function checkAutoRun(): Promise<boolean> {
         `chcp 437 && %SystemRoot%\\System32\\schtasks.exe /query /tn "${appName}"`
       )
       return stdout.includes(appName)
-    } catch (e) {
+    } catch {
       return false
     }
   }
@@ -76,23 +98,29 @@ export async function checkAutoRun(): Promise<boolean> {
   return false
 }
 
-export async function enableAutoRun(): Promise<void> {
-  if (process.platform === 'win32') {
-    const execPromise = promisify(exec)
-    const taskFilePath = path.join(taskDir(), `${appName}.xml`)
-    await writeFile(taskFilePath, Buffer.from(`\ufeff${taskXml}`, 'utf-16le'))
-    await execPromise(
-      `%SystemRoot%\\System32\\schtasks.exe /create /tn "${appName}" /xml "${taskFilePath}" /f`
-    )
-  }
-  if (process.platform === 'darwin') {
-    const execPromise = promisify(exec)
-    await execPromise(
-      `osascript -e 'tell application "System Events" to make login item at end with properties {path:"${exePath().split('.app')[0]}.app", hidden:false}'`
-    )
-  }
-  if (process.platform === 'linux') {
-    let desktop = `
+export function checkAutoRun(): Promise<boolean> {
+  return serializeAutoRun(checkAutoRunInternal)
+}
+
+export function enableAutoRun(): Promise<void> {
+  return serializeAutoRun(async () => {
+    if (process.platform === 'win32') {
+      const execPromise = promisify(exec)
+      const taskFilePath = path.join(taskDir(), `${appName}.xml`)
+      await writeAtomic(taskFilePath, Buffer.from(`\ufeff${taskXml}`, 'utf-16le'))
+      await execPromise(
+        `%SystemRoot%\\System32\\schtasks.exe /create /tn "${appName}" /xml "${taskFilePath}" /f`
+      )
+    }
+    if (process.platform === 'darwin') {
+      if (await checkAutoRunInternal()) return
+      const execPromise = promisify(exec)
+      await execPromise(
+        `osascript -e 'tell application "System Events" to make login item at end with properties {path:"${exePath().split('.app')[0]}.app", hidden:false}'`
+      )
+    }
+    if (process.platform === 'linux') {
+      let desktop = `
 [Desktop Entry]
 Name=mihomo-party
 Exec=${exePath()} %U
@@ -104,31 +132,32 @@ Comment=Mihomo Party
 Categories=Utility;
 `
 
-    if (existsSync(`/usr/share/applications/${appName}.desktop`)) {
-      desktop = await readFile(`/usr/share/applications/${appName}.desktop`, 'utf8')
-    }
-    const autostartDir = path.join(homeDir, '.config', 'autostart')
-    if (!existsSync(autostartDir)) {
+      if (existsSync(`/usr/share/applications/${appName}.desktop`)) {
+        desktop = await readFile(`/usr/share/applications/${appName}.desktop`, 'utf8')
+      }
+      const autostartDir = path.join(homeDir, '.config', 'autostart')
       await mkdir(autostartDir, { recursive: true })
+      const desktopFilePath = path.join(autostartDir, `${appName}.desktop`)
+      await writeAtomic(desktopFilePath, desktop)
     }
-    const desktopFilePath = path.join(autostartDir, `${appName}.desktop`)
-    await writeFile(desktopFilePath, desktop)
-  }
+  })
 }
 
-export async function disableAutoRun(): Promise<void> {
-  if (process.platform === 'win32') {
-    const execPromise = promisify(exec)
-    await execPromise(`%SystemRoot%\\System32\\schtasks.exe /delete /tn "${appName}" /f`)
-  }
-  if (process.platform === 'darwin') {
-    const execPromise = promisify(exec)
-    await execPromise(
-      `osascript -e 'tell application "System Events" to delete login item "${exePath().split('.app')[0].replace('/Applications/', '')}"'`
-    )
-  }
-  if (process.platform === 'linux') {
-    const desktopFilePath = path.join(homeDir, '.config', 'autostart', `${appName}.desktop`)
-    await rm(desktopFilePath)
-  }
+export function disableAutoRun(): Promise<void> {
+  return serializeAutoRun(async () => {
+    if (process.platform === 'win32') {
+      const execPromise = promisify(exec)
+      await execPromise(`%SystemRoot%\\System32\\schtasks.exe /delete /tn "${appName}" /f`)
+    }
+    if (process.platform === 'darwin') {
+      const execPromise = promisify(exec)
+      await execPromise(
+        `osascript -e 'tell application "System Events" to delete login item "${exePath().split('.app')[0].replace('/Applications/', '')}"'`
+      )
+    }
+    if (process.platform === 'linux') {
+      const desktopFilePath = path.join(homeDir, '.config', 'autostart', `${appName}.desktop`)
+      await rm(desktopFilePath, { force: true })
+    }
+  })
 }

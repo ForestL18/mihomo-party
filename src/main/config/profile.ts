@@ -5,14 +5,13 @@ import { addProfileUpdater, removeProfileUpdater } from '../core/profileUpdater'
 import { readFile, rename, rm, writeFile } from 'fs/promises'
 import { restartCore } from '../core/manager'
 import { getAppConfig } from './app'
-import { existsSync } from 'fs'
 import axios, { type AxiosResponse } from 'axios'
 import yaml from 'yaml'
 import { defaultProfile } from '../utils/template'
 import { ensureBackendPort } from '../resolve/server'
 import { join } from 'path'
 
-let profileConfig: IProfileConfig // profile.yaml
+let profileConfig: IProfileConfig | undefined // profile.yaml
 
 async function writeAtomic(file: string, content: string): Promise<void> {
   const temp = `${file}.${randomUUID()}`
@@ -25,7 +24,7 @@ async function writeAtomic(file: string, content: string): Promise<void> {
   }
 }
 
-export async function getProfileConfig(force = false): Promise<IProfileConfig> {
+async function readProfileConfig(force = false): Promise<IProfileConfig> {
   if (force || !profileConfig) {
     const data = await readFile(profileConfigPath(), 'utf-8')
     profileConfig = yaml.parse(data, { merge: true }) || { items: [] }
@@ -34,13 +33,33 @@ export async function getProfileConfig(force = false): Promise<IProfileConfig> {
   return profileConfig
 }
 
+export function getProfileConfig(force = false): Promise<IProfileConfig> {
+  if (!force && profileConfig && typeof profileConfig === 'object') {
+    return Promise.resolve(profileConfig)
+  }
+  return commit(() => readProfileConfig(force))
+}
+
 // Downloads can run concurrently. Serialize the final check, file changes and
 // core switch so a refresh cannot recreate a deleted subscription mid-write.
 let pendingWrite = Promise.resolve()
-function commit(action: () => Promise<void>): Promise<void> {
+function commit<T>(action: () => Promise<T>): Promise<T> {
   const result = pendingWrite.then(action)
-  pendingWrite = result.catch(() => {})
+  pendingWrite = result.then(
+    () => {},
+    () => {}
+  )
   return result
+}
+
+export function flushProfileConfig(): Promise<void> {
+  return pendingWrite
+}
+
+export function resetProfileConfigCache(): Promise<void> {
+  return commit(async () => {
+    profileConfig = undefined
+  })
 }
 
 async function saveConfig(config: IProfileConfig): Promise<void> {
@@ -54,7 +73,7 @@ export function reorderProfiles(ids: string[]): Promise<void> {
       throw new Error('Invalid profile order')
     // The renderer may have started dragging before a deletion, refresh or
     // rollback. Sort only the current records and keep newer additions in order.
-    const config = await getProfileConfig()
+    const config = await readProfileConfig()
     const rank = new Map(ids.map((id, index) => [id, index]))
     const items = [...config.items].sort(
       (a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length)
@@ -85,7 +104,7 @@ async function switchProfile(config: IProfileConfig, id?: string): Promise<void>
 
 export function changeCurrentProfile(id: string): Promise<void> {
   return commit(async () => {
-    const config = await getProfileConfig()
+    const config = await readProfileConfig()
     if (id !== 'default' && !config.items.some((item) => item.id === id)) {
       throw new Error('Profile not found')
     }
@@ -95,16 +114,24 @@ export function changeCurrentProfile(id: string): Promise<void> {
 
 export function updateProfileItem(item: IProfileItem): Promise<void> {
   return commit(async () => {
-    const config = await getProfileConfig()
+    const config = await readProfileConfig()
     const items = [...config.items]
     const index = items.findIndex((i) => i.id === item.id)
     if (index === -1) throw new Error('Profile not found')
-    const oldOverrides = items[index].override ?? []
-    items[index] = item
+    const existing = items[index]
+    const oldOverrides = existing.override ?? []
+    const merged: IProfileItem = { ...existing, ...item }
+    // Preserve newer background refresh metadata if the modal submitted a stale snapshot.
+    if ((existing.updated ?? 0) > (item.updated ?? 0)) {
+      merged.updated = existing.updated
+      merged.extra = existing.extra
+      if (existing.home !== undefined) merged.home = existing.home
+    }
+    items[index] = merged
     // Only the selected profile's override list affects the running configuration.
     if (
       item.id === config.current &&
-      JSON.stringify(oldOverrides) !== JSON.stringify(item.override ?? [])
+      JSON.stringify(oldOverrides) !== JSON.stringify(merged.override ?? [])
     ) {
       await applyProfile(
         () => saveConfig({ ...config, items }),
@@ -113,7 +140,7 @@ export function updateProfileItem(item: IProfileItem): Promise<void> {
     } else {
       await saveConfig({ ...config, items })
     }
-    await addProfileUpdater(item)
+    await addProfileUpdater(merged)
   })
 }
 
@@ -127,7 +154,7 @@ export async function addProfileItem(
   if ((item.id && !original) || (active && !active())) return
   const { newItem, content } = await prepareProfile(original ?? item)
   await commit(async () => {
-    const config = await getProfileConfig()
+    const config = await readProfileConfig()
     const items = [...config.items]
     const index = items.findIndex((i) => i.id === newItem.id)
     // Edits and deletions replace the record. Ignore an obsolete response.
@@ -144,7 +171,7 @@ export async function addProfileItem(
 
 export function removeProfileItem(id: string): Promise<void> {
   return commit(async () => {
-    const config = await getProfileConfig()
+    const config = await readProfileConfig()
     const items = config.items.filter((item) => item.id !== id)
     const selected = config.current === id
     if (selected) {
@@ -169,7 +196,7 @@ export async function getCurrentProfileItem(): Promise<IProfileItem> {
 async function prepareProfile(
   item: Partial<IProfileItem>
 ): Promise<{ newItem: IProfileItem; content: string }> {
-  const id = item.id || new Date().getTime().toString(16)
+  const id = item.id || `${Date.now().toString(16)}-${randomUUID().slice(0, 8)}`
   const newItem = {
     id,
     name: item.name || (item.type === 'remote' ? 'Remote File' : 'Local File'),
@@ -190,9 +217,15 @@ async function prepareProfile(
       let res: AxiosResponse
       if (newItem.substore) {
         const { useCustomSubStore, customSubStoreUrl } = await getAppConfig()
-        const base = useCustomSubStore
-          ? customSubStoreUrl
-          : `http://127.0.0.1:${await ensureBackendPort()}`
+        let base: string
+        if (useCustomSubStore) {
+          if (!customSubStoreUrl) throw new Error('Custom Sub-Store URL is empty')
+          base = customSubStoreUrl
+        } else {
+          const port = await ensureBackendPort()
+          if (!port) throw new Error('Sub-Store backend is not running')
+          base = `http://127.0.0.1:${port}`
+        }
         const urlObj = new URL(`${base}${item.url}`)
         urlObj.searchParams.set('target', 'ClashMeta')
         urlObj.searchParams.set('noCache', 'true')
@@ -256,23 +289,29 @@ async function prepareProfile(
 
 export async function createProfile(item: Partial<IProfileItem>): Promise<IProfileItem> {
   const { newItem, content } = await prepareProfile(item)
-  await setProfileStr(newItem.id, content)
+  await commit(() => saveContent(newItem.id, content))
   return newItem
 }
 
 export async function getProfileStr(id: string | undefined): Promise<string> {
-  if (existsSync(profilePath(id || 'default'))) {
+  try {
     return await readFile(profilePath(id || 'default'), 'utf-8')
-  } else {
-    return yaml.stringify(defaultProfile)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return yaml.stringify(defaultProfile)
+    }
+    throw error
   }
 }
 
 async function saveContent(id: string, content: string): Promise<void> {
   const file = profilePath(id)
-  const previous = existsSync(file) ? await readFile(file, 'utf8') : undefined
+  const previous = await readFile(file, 'utf8').catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  })
   if (content === previous) return
-  if ((await getProfileConfig()).current === id) {
+  if ((await readProfileConfig()).current === id) {
     await applyProfile(
       () => writeAtomic(file, content),
       () => (previous === undefined ? rm(file, { force: true }) : writeAtomic(file, previous))
@@ -283,7 +322,13 @@ async function saveContent(id: string, content: string): Promise<void> {
 }
 
 export function setProfileStr(id: string, content: string): Promise<void> {
-  return commit(() => saveContent(id, content))
+  return commit(async () => {
+    const config = await readProfileConfig()
+    if (id !== 'default' && !config.items.some((item) => item.id === id)) {
+      throw new Error('Profile not found')
+    }
+    await saveContent(id, content)
+  })
 }
 
 export async function getProfile(id: string | undefined): Promise<IMihomoConfig> {
@@ -332,16 +377,13 @@ export async function getFileStr(path: string): Promise<string> {
   }
 }
 
-export async function setFileStr(path: string, content: string): Promise<void> {
-  const { diffWorkDir = false } = await getAppConfig()
-  const { current } = await getProfileConfig()
-  if (isAbsolutePath(path)) {
-    await writeFile(path, content, 'utf-8')
-  } else {
-    await writeFile(
-      join(diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(), path),
-      content,
-      'utf-8'
-    )
-  }
+export function setFileStr(path: string, content: string): Promise<void> {
+  return commit(async () => {
+    const { diffWorkDir = false } = await getAppConfig()
+    const { current } = await readProfileConfig()
+    const target = isAbsolutePath(path)
+      ? path
+      : join(diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(), path)
+    await writeAtomic(target, content)
+  })
 }

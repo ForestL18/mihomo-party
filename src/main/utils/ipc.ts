@@ -37,6 +37,7 @@ import {
   reorderProfiles,
   getOverrideConfig,
   setOverrideConfig,
+  reorderOverrides,
   getOverrideItem,
   addOverrideItem,
   removeOverrideItem,
@@ -54,13 +55,15 @@ import {
   ensureBackendPort
 } from '../resolve/server'
 import {
+  applyCoreConfigPatch,
   manualGrantCorePermition,
+  patchControledAndRestart,
   patchCoreRuntime,
   quitWithoutCore,
   restartCore,
   upgradeCore
 } from '../core/manager'
-import { triggerSysProxy } from '../sys/sysproxy'
+import { setSysProxyEnabled, triggerSysProxy } from '../sys/sysproxy'
 import { checkUpdate, downloadAndInstallUpdate } from '../resolve/autoUpdater'
 import {
   getFilePath,
@@ -71,6 +74,7 @@ import {
   setNativeTheme,
   setupFirewall
 } from '../sys/misc'
+import { setQuitAction } from './quit-actions'
 import { getProviderSource, getRuntimeConfigStr } from '../core/factory'
 import { listWebdavBackups, webdavBackup, webdavDelete, webdavRestore } from '../resolve/backup'
 import { getInterfaces } from '../sys/interface'
@@ -153,6 +157,12 @@ export function registerIpcMainHandlers(): void {
     ipcErrorWrapper(mihomoGroupDelay)(group, url)
   )
   ipcMain.handle('patchMihomoConfig', (_e, patch) => ipcErrorWrapper(patchCoreRuntime)(patch))
+  ipcMain.handle('applyCoreConfigPatch', (_e, patch) =>
+    ipcErrorWrapper(applyCoreConfigPatch)(patch)
+  )
+  ipcMain.handle('patchControledAndRestart', (_e, patch) =>
+    ipcErrorWrapper(patchControledAndRestart)(patch)
+  )
   ipcMain.handle('checkAutoRun', ipcErrorWrapper(checkAutoRun))
   ipcMain.handle('enableAutoRun', ipcErrorWrapper(enableAutoRun))
   ipcMain.handle('disableAutoRun', ipcErrorWrapper(disableAutoRun))
@@ -178,6 +188,7 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('removeProfileItem', (_e, id) => ipcErrorWrapper(removeProfileItem)(id))
   ipcMain.handle('getOverrideConfig', (_e, force) => ipcErrorWrapper(getOverrideConfig)(force))
   ipcMain.handle('setOverrideConfig', (_e, config) => ipcErrorWrapper(setOverrideConfig)(config))
+  ipcMain.handle('reorderOverrides', (_e, ids) => ipcErrorWrapper(reorderOverrides)(ids))
   ipcMain.handle('getOverrideItem', (_e, id) => ipcErrorWrapper(getOverrideItem)(id))
   ipcMain.handle('addOverrideItem', (_e, item) => ipcErrorWrapper(addOverrideItem)(item))
   ipcMain.handle('removeOverrideItem', (_e, id) => ipcErrorWrapper(removeOverrideItem)(id))
@@ -187,6 +198,7 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('restartCore', ipcErrorWrapper(restartCore))
   ipcMain.handle('startMonitor', (_e, detached) => ipcErrorWrapper(startMonitor)(detached))
   ipcMain.handle('triggerSysProxy', (_e, enable) => ipcErrorWrapper(triggerSysProxy)(enable))
+  ipcMain.handle('setSysProxyEnabled', (_e, enable) => ipcErrorWrapper(setSysProxyEnabled)(enable))
   ipcMain.handle('manualGrantCorePermition', () => ipcErrorWrapper(manualGrantCorePermition)())
   ipcMain.handle('getFilePath', (_e, ext) => getFilePath(ext))
   ipcMain.handle('readTextFile', (_e, filePath) => ipcErrorWrapper(readTextFile)(filePath))
@@ -267,7 +279,7 @@ export function registerIpcMainHandlers(): void {
   })
   ipcMain.handle('resetAppConfig', resetAppConfig)
   ipcMain.handle('relaunchApp', () => {
-    app.relaunch()
+    setQuitAction(() => app.relaunch())
     app.quit()
   })
   ipcMain.handle('quitWithoutCore', ipcErrorWrapper(quitWithoutCore))

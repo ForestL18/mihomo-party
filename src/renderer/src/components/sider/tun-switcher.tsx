@@ -3,10 +3,10 @@ import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-c
 import BorderSwitch from '@renderer/components/base/border-swtich'
 import { TbDeviceIpadHorizontalBolt } from 'react-icons/tb'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { restartCore } from '@renderer/utils/ipc'
+import { patchControledAndRestart } from '@renderer/utils/ipc'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import React from 'react'
+import React, { useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useTranslation } from 'react-i18next'
 
@@ -22,9 +22,10 @@ const TunSwitcher: React.FC<Props> = (props) => {
   const match = location.pathname.includes('/tun') || false
   const { appConfig } = useAppConfig()
   const { tunCardStatus = 'col-span-1' } = appConfig || {}
-  const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
+  const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
   const { tun } = controledMihomoConfig || {}
   const { enable } = tun || {}
+  const [toggling, setToggling] = useState(false)
   const {
     attributes,
     listeners,
@@ -36,15 +37,23 @@ const TunSwitcher: React.FC<Props> = (props) => {
     id: 'tun'
   })
   const transform = tf ? { x: tf.x, y: tf.y, scaleX: 1, scaleY: 1 } : null
-  const onChange = async (enable: boolean): Promise<void> => {
-    if (enable) {
-      await patchControledMihomoConfig({ tun: { enable }, dns: { enable: true } })
-    } else {
-      await patchControledMihomoConfig({ tun: { enable } })
+  const onChange = async (nextEnable: boolean): Promise<void> => {
+    if (toggling) return
+    setToggling(true)
+    try {
+      await patchControledAndRestart(
+        nextEnable
+          ? { tun: { enable: nextEnable }, dns: { enable: true } }
+          : { tun: { enable: nextEnable } }
+      )
+      window.electron.ipcRenderer.send('updateFloatingWindow')
+      window.electron.ipcRenderer.send('updateTrayMenu')
+    } catch (e) {
+      alert(e)
+    } finally {
+      mutateControledMihomoConfig()
+      setToggling(false)
     }
-    await restartCore()
-    window.electron.ipcRenderer.send('updateFloatingWindow')
-    window.electron.ipcRenderer.send('updateTrayMenu')
   }
 
   if (iconOnly) {
@@ -99,6 +108,7 @@ const TunSwitcher: React.FC<Props> = (props) => {
             <BorderSwitch
               isShowBorder={match && enable}
               isSelected={enable ?? false}
+              isDisabled={toggling}
               onValueChange={onChange}
             />
           </div>

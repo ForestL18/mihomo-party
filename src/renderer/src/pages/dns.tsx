@@ -59,6 +59,30 @@ const DNS: React.FC = () => {
     hosts: Object.entries(hosts || {}).map(([domain, value]) => ({ domain, value }))
   })
 
+  React.useEffect(() => {
+    if ((controledMihomoConfig || appConfig) && !changed) {
+      originSetValues({
+        ipv6,
+        useHosts,
+        enhancedMode,
+        fakeIPRange,
+        fakeIPFilter,
+        useSystemHosts,
+        respectRules,
+        defaultNameserver,
+        nameserver,
+        proxyServerNameserver,
+        directNameserver,
+        useNameserverPolicy,
+        nameserverPolicy: Object.entries(nameserverPolicy || {}).map(([domain, value]) => ({
+          domain,
+          value
+        })),
+        hosts: Object.entries(hosts || {}).map(([domain, value]) => ({ domain, value }))
+      })
+    }
+  }, [controledMihomoConfig, appConfig, changed])
+
   const setValues = (v: typeof values): void => {
     originSetValues(v)
     setChanged(true)

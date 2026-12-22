@@ -4,17 +4,37 @@ import { BrowserWindow, ipcMain } from 'electron'
 import windowStateKeeper from 'electron-window-state'
 import { join } from 'path'
 import { getAppConfig, patchAppConfig } from '../config'
-import { applyTheme } from './theme'
+import { applyTheme, resetFloatingThemeKey } from './theme'
 import { buildContextMenu, showTrayIcon } from './tray'
 
 export let floatingWindow: BrowserWindow | null = null
+let floatingPending = Promise.resolve()
+let floatingDesired = false
 
-async function createFloatingWindow(): Promise<void> {
+function serializeFloating<T>(action: () => Promise<T>): Promise<T> {
+  const result = floatingPending.then(action)
+  floatingPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
+}
+
+async function createFloatingWindowInternal(): Promise<void> {
+  if (floatingWindow && !floatingWindow.isDestroyed()) {
+    floatingWindow.show()
+    return
+  }
   const floatingWindowState = windowStateKeeper({
     file: 'floating-window-state.json'
   })
   const { customTheme = 'default.css' } = await getAppConfig()
-  floatingWindow = new BrowserWindow({
+  if (!floatingDesired) return
+  if (floatingWindow && !floatingWindow.isDestroyed()) {
+    floatingWindow.show()
+    return
+  }
+  const win = new BrowserWindow({
     width: 120,
     height: 42,
     x: floatingWindowState.x,
@@ -35,58 +55,82 @@ async function createFloatingWindow(): Promise<void> {
       sandbox: false
     }
   })
-  floatingWindow.on('show', syncStreams)
-  floatingWindow.on('hide', syncStreams)
-  floatingWindowState.manage(floatingWindow)
-  floatingWindow.on('ready-to-show', () => {
-    applyTheme(customTheme)
-    floatingWindow?.show()
-    floatingWindow?.setAlwaysOnTop(true, 'screen-saver')
+  floatingWindow = win
+  win.on('show', syncStreams)
+  win.on('hide', syncStreams)
+  floatingWindowState.manage(win)
+  win.on('ready-to-show', () => {
+    if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
+    void applyTheme(customTheme).catch(() => {})
+    win.show()
+    win.setAlwaysOnTop(true, 'screen-saver')
   })
-  floatingWindow.on('moved', () => {
-    if (floatingWindow) floatingWindowState.saveState(floatingWindow)
+  win.on('moved', () => {
+    if (win === floatingWindow && !win.isDestroyed()) floatingWindowState.saveState(win)
   })
   const update = (): void => {
-    if (floatingWindow) {
-      floatingWindow?.webContents.send('controledMihomoConfigUpdated')
-      floatingWindow?.webContents.send('appConfigUpdated')
+    if (win === floatingWindow && !win.isDestroyed()) {
+      win.webContents.send('controledMihomoConfigUpdated')
+      win.webContents.send('appConfigUpdated')
     }
   }
   ipcMain.on('updateFloatingWindow', update)
-  floatingWindow.once('closed', () => {
+  win.once('closed', () => {
     ipcMain.off('updateFloatingWindow', update)
-    floatingWindow = null
+    if (floatingWindow === win) {
+      floatingWindow = null
+      resetFloatingThemeKey()
+    }
     syncStreams()
   })
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    floatingWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/floating.html`)
+    win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/floating.html`)
   } else {
-    floatingWindow.loadFile(join(__dirname, '../renderer/floating.html'))
+    win.loadFile(join(__dirname, '../renderer/floating.html'))
   }
 }
 
-export async function showFloatingWindow(): Promise<void> {
-  if (floatingWindow) {
-    floatingWindow.show()
-  } else {
-    createFloatingWindow()
+async function closeFloatingWindowInternal(): Promise<void> {
+  const win = floatingWindow
+  if (win && !win.isDestroyed()) {
+    win.destroy()
   }
-}
-
-export async function triggerFloatingWindow(): Promise<void> {
-  if (floatingWindow?.isVisible()) {
-    await patchAppConfig({ showFloatingWindow: false })
-    await closeFloatingWindow()
-  } else {
-    await patchAppConfig({ showFloatingWindow: true })
-    await showFloatingWindow()
+  if (floatingWindow === win) {
+    floatingWindow = null
+    resetFloatingThemeKey()
   }
-}
-
-export async function closeFloatingWindow(): Promise<void> {
-  floatingWindow?.destroy()
   await showTrayIcon()
   await patchAppConfig({ disableTray: false })
+}
+
+export function showFloatingWindow(): Promise<void> {
+  floatingDesired = true
+  return serializeFloating(async () => {
+    if (!floatingDesired) return
+    await createFloatingWindowInternal()
+  })
+}
+
+export function triggerFloatingWindow(): Promise<void> {
+  return serializeFloating(async () => {
+    if (floatingWindow && !floatingWindow.isDestroyed() && floatingWindow.isVisible()) {
+      floatingDesired = false
+      await patchAppConfig({ showFloatingWindow: false })
+      await closeFloatingWindowInternal()
+    } else {
+      floatingDesired = true
+      await patchAppConfig({ showFloatingWindow: true })
+      await createFloatingWindowInternal()
+    }
+  })
+}
+
+export function closeFloatingWindow(): Promise<void> {
+  floatingDesired = false
+  return serializeFloating(async () => {
+    if (floatingDesired) return
+    await closeFloatingWindowInternal()
+  })
 }
 
 export async function showContextMenu(): Promise<void> {

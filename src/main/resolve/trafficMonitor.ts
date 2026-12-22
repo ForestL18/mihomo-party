@@ -7,13 +7,16 @@ import path from 'path'
 
 let child: ChildProcess | undefined
 let pending = Promise.resolve()
+let monitorClosed = false
+let monitorHandedOff = false
 
-// A settings change can overlap the transition to light mode.
+// A settings change can overlap the transition to light mode or final shutdown.
 export function startMonitor(detached = false): Promise<void> {
   return queueMonitor(detached ? 'detached' : 'attached')
 }
 
-export function stopMonitor(): Promise<void> {
+export function stopMonitor(final = false): Promise<void> {
+  if (final) monitorClosed = true
   return queueMonitor('stop')
 }
 
@@ -27,6 +30,8 @@ function queueMonitor(mode: MonitorMode): Promise<void> {
 
 async function replaceMonitor(mode: MonitorMode): Promise<void> {
   if (process.platform !== 'win32') return
+  if (mode === 'attached' && (monitorClosed || monitorHandedOff)) return
+  if (mode === 'detached' && monitorClosed) return
   const file = path.join(dataDir(), 'monitor.pid')
   const exe = path.join(resourcesFilesDir(), 'TrafficMonitor/TrafficMonitor.exe')
   await stopRecordedProcess(file, [exe])
@@ -35,10 +40,14 @@ async function replaceMonitor(mode: MonitorMode): Promise<void> {
     await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
   }
 
-  if (mode === 'stop') return
+  if (mode === 'stop') {
+    monitorHandedOff = false
+    return
+  }
   const detached = mode === 'detached'
   const { showTraffic = false } = await getAppConfig()
-  if (!showTraffic) return
+  if (!showTraffic || monitorClosed) return
+  if (!detached && monitorHandedOff) return
   const monitor = spawn(exe, [], { cwd: path.dirname(exe), detached, stdio: 'ignore' })
   child = monitor
   monitor.once('close', () => {
@@ -49,6 +58,7 @@ async function replaceMonitor(mode: MonitorMode): Promise<void> {
     try {
       await saveProcessRecord(file, monitor.pid, exe)
       monitor.unref()
+      monitorHandedOff = true
     } catch (error) {
       monitor.kill('SIGINT')
       throw error

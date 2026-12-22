@@ -5,9 +5,10 @@ import { pipeToLog } from '../utils/log-stream'
 import { mihomoWorkDir, resourcesFilesDir, subStoreDir, substoreLogPath } from '../utils/dirs'
 import subStoreIcon from '../../../resources/subStoreIcon.png?asset'
 import { existsSync, mkdirSync } from 'fs'
-import { writeFile, rm, cp } from 'fs/promises'
+import { writeFile, rm, cp, mkdtemp } from 'fs/promises'
 import http from 'http'
 import net from 'net'
+import os from 'os'
 import path from 'path'
 import { nativeImage } from 'electron'
 import express from 'express'
@@ -19,12 +20,13 @@ import { platform } from 'os'
 import { is } from '@electron-toolkit/utils'
 
 export let pacPort = 0
-export let subStorePort: number
-export let subStoreFrontendPort: number
+export let subStorePort = 0
+export let subStoreFrontendPort = 0
 let subStoreFrontendServer: http.Server | undefined
 let subStoreBackendWorker: Worker | undefined
 let backendPending = Promise.resolve()
 let frontendPending = Promise.resolve()
+let activeSubStoreDownload: Promise<void> | undefined
 
 function queueBackend<T>(action: () => Promise<T>): Promise<T> {
   const result = backendPending.then(action)
@@ -52,16 +54,18 @@ export function ensureBackendPort(): Promise<number> {
     if (!subStoreBackendWorker) {
       await startSubStoreBackendInternal()
     }
-    return subStorePort
+    return subStoreBackendWorker ? subStorePort : 0
   })
 }
 
 export function ensureFrontendPort(): Promise<number> {
   return queueFrontend(async () => {
+    const { useSubStore = true } = await getAppConfig()
+    if (!useSubStore) return 0
     if (!subStoreFrontendServer?.listening) {
       await startSubStoreFrontendInternal()
     }
-    return subStoreFrontendPort
+    return subStoreFrontendServer?.listening ? subStoreFrontendPort : 0
   })
 }
 
@@ -105,9 +109,9 @@ async function listenAvailable(server: net.Server, port: number, host: string): 
   }
 }
 
-export async function findAvailablePort(startPort: number): Promise<number> {
+export async function findAvailablePort(startPort: number, host = '127.0.0.1'): Promise<number> {
   const server = net.createServer()
-  const port = await listenAvailable(server, startPort, '127.0.0.1')
+  const port = await listenAvailable(server, startPort, host)
   await new Promise<void>((resolve) => server.close(() => resolve()))
   return port
 }
@@ -116,26 +120,34 @@ let pacServer: http.Server | undefined
 let pacPending = Promise.resolve()
 
 // Serialize start/stop so a late DNS lookup cannot leave an orphan PAC listener.
-function setPacServer(enabled: boolean): Promise<void> {
-  const update = pacPending.then(() => configurePacServer(enabled))
+function setPacServer(enabled: boolean, sysProxySnapshot?: ISysProxyConfig): Promise<void> {
+  const update = pacPending.then(() => configurePacServer(enabled, sysProxySnapshot))
   pacPending = update.catch(() => {})
   return update
 }
 
-export function startPacServer(): Promise<void> {
-  return setPacServer(true)
+export function startPacServer(sysProxySnapshot?: ISysProxyConfig): Promise<void> {
+  return setPacServer(true, sysProxySnapshot)
 }
 
 export function stopPacServer(): Promise<void> {
   return setPacServer(false)
 }
 
-async function configurePacServer(enabled: boolean): Promise<void> {
-  pacServer?.close()
+async function configurePacServer(
+  enabled: boolean,
+  sysProxySnapshot?: ISysProxyConfig
+): Promise<void> {
+  const prev = pacServer
   pacServer = undefined
   pacPort = 0
+  if (prev?.listening) {
+    await new Promise<void>((resolve) => prev.close(() => resolve()))
+  } else {
+    prev?.close()
+  }
   if (!enabled) return
-  const { sysProxy } = await getAppConfig()
+  const sysProxy = sysProxySnapshot ?? (await getAppConfig()).sysProxy
   const { mode = 'manual', host: cHost, pacScript } = sysProxy
   if (mode !== 'auto') {
     return
@@ -160,14 +172,14 @@ async function startSubStoreFrontendInternal(): Promise<void> {
   const { useSubStore = true, subStoreHost = '127.0.0.1' } = await getAppConfig()
   if (!useSubStore) return
   await stopSubStoreFrontendInternal()
-  subStoreFrontendPort = await findAvailablePort(14122)
   const app = express()
   app.use(express.static(path.join(resourcesFilesDir(), 'sub-store-frontend')))
-  const server = app.listen(subStoreFrontendPort, subStoreHost)
+  const server = http.createServer(app)
   try {
-    await once(server, 'listening')
+    subStoreFrontendPort = await listenAvailable(server, 14122, subStoreHost)
   } catch (error) {
     server.close()
+    subStoreFrontendPort = 0
     throw error
   }
   subStoreFrontendServer = server
@@ -180,6 +192,7 @@ export function stopSubStoreFrontendServer(): Promise<void> {
 async function stopSubStoreFrontendInternal(): Promise<void> {
   const server = subStoreFrontendServer
   subStoreFrontendServer = undefined
+  subStoreFrontendPort = 0
   if (server?.listening) {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
@@ -200,11 +213,17 @@ async function startSubStoreBackendInternal(): Promise<void> {
     subStoreBackendUploadCron = ''
   } = await getAppConfig()
   const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
-  if (!useSubStore) return
-  if (!useCustomSubStore) {
+  if (!useSubStore || useCustomSubStore) {
     await stopSubStoreBackendInternal()
-    subStorePort = await findAvailablePort(38324)
-    const icon = nativeImage.createFromPath(subStoreIcon)
+    return
+  }
+  await stopSubStoreBackendInternal()
+  const icon = nativeImage.createFromPath(subStoreIcon)
+  let nextPort = 38324
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt++) {
+    subStorePort = await findAvailablePort(nextPort, subStoreHost)
+    nextPort = subStorePort + 1
     const env = {
       SUB_STORE_BACKEND_API_PORT: subStorePort.toString(),
       SUB_STORE_BACKEND_API_HOST: subStoreHost,
@@ -240,10 +259,20 @@ async function startSubStoreBackendInternal(): Promise<void> {
       )
     })
     worker.once('exit', () => {
-      if (subStoreBackendWorker === worker) subStoreBackendWorker = undefined
+      if (subStoreBackendWorker === worker) {
+        subStoreBackendWorker = undefined
+        subStorePort = 0
+      }
     })
-    await waitForBackend(worker, subStorePort)
+    try {
+      await waitForBackend(worker, subStorePort)
+      return
+    } catch (error) {
+      lastError = error
+      await stopSubStoreBackendInternal()
+    }
   }
+  throw lastError
 }
 
 export function stopSubStoreBackendServer(): Promise<void> {
@@ -251,27 +280,31 @@ export function stopSubStoreBackendServer(): Promise<void> {
 }
 
 async function stopSubStoreBackendInternal(): Promise<void> {
-  if (subStoreBackendWorker) {
-    const worker = subStoreBackendWorker
-    subStoreBackendWorker = undefined
+  const worker = subStoreBackendWorker
+  subStoreBackendWorker = undefined
+  subStorePort = 0
+  if (worker) {
     await worker.terminate()
   }
 }
 
-export async function downloadSubStore(): Promise<void> {
+export function downloadSubStore(): Promise<void> {
+  if (activeSubStoreDownload) return activeSubStoreDownload
+  const run = downloadSubStoreInternal().finally(() => {
+    if (activeSubStoreDownload === run) activeSubStoreDownload = undefined
+  })
+  activeSubStoreDownload = run
+  return run
+}
+
+async function downloadSubStoreInternal(): Promise<void> {
   const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
   const frontendDir = path.join(resourcesFilesDir(), 'sub-store-frontend')
   const backendPath = path.join(resourcesFilesDir(), 'sub-store.bundle.js')
-  const tempDir = path.join(resourcesFilesDir(), 'temp')
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'mihomo-party-substore-'))
   const execFilePromise = promisify(execFile)
 
   try {
-    // 创建临时目录
-    if (existsSync(tempDir)) {
-      await rm(tempDir, { recursive: true })
-    }
-    mkdirSync(tempDir, { recursive: true })
-
     // 下载后端文件
     const tempBackendPath = path.join(tempDir, 'sub-store.bundle.js')
     const backendRes = await axios.get(
@@ -301,34 +334,47 @@ export async function downloadSubStore(): Promise<void> {
         }
       }
     )
-    // 先解压到临时目录
+    // 先解压到独立临时目录
     const zip = new AdmZip(Buffer.from(frontendRes.data))
     zip.extractAllTo(tempDir, true)
 
-    if (platform() === 'linux' && !is.dev) {
-      try {
-        const bashCmd = [
-          `cp "${tempBackendPath}" "${backendPath}"`,
-          `rm -rf "${frontendDir}"`,
-          `mkdir -p "${frontendDir}"`,
-          `cp -r "${tempFrontendDir}"/* "${frontendDir}/"`
-        ].join(' && ')
-        await execFilePromise('pkexec', ['bash', '-c', bashCmd])
-      } catch (error) {
-        console.error('substore.downloadFailed:', error)
-        throw error
-      }
-    } else {
-      await cp(tempBackendPath, backendPath)
-      if (existsSync(frontendDir)) {
-        await rm(frontendDir, { recursive: true })
-      }
-      mkdirSync(frontendDir, { recursive: true })
-      await cp(path.join(tempDir, 'dist'), frontendDir, { recursive: true })
-    }
-    await rm(tempDir, { recursive: true })
+    // Serialize file swap with both backend and frontend lifecycle queues so
+    // no worker or static server reads half-replaced files.
+    await queueBackend(() =>
+      queueFrontend(async () => {
+        await stopSubStoreBackendInternal()
+        await stopSubStoreFrontendInternal()
+        if (platform() === 'linux' && !is.dev) {
+          const bashCmd = [
+            `cp "$1" "$2"`,
+            `rm -rf "$3"`,
+            `mkdir -p "$3"`,
+            `cp -r "$4"/* "$3/"`
+          ].join(' && ')
+          await execFilePromise('pkexec', [
+            'bash',
+            '-c',
+            bashCmd,
+            '_',
+            tempBackendPath,
+            backendPath,
+            frontendDir,
+            tempFrontendDir
+          ])
+        } else {
+          await cp(tempBackendPath, backendPath)
+          if (existsSync(frontendDir)) {
+            await rm(frontendDir, { recursive: true, force: true })
+          }
+          mkdirSync(frontendDir, { recursive: true })
+          await cp(tempFrontendDir, frontendDir, { recursive: true })
+        }
+      })
+    )
   } catch (error) {
     console.error('substore.downloadFailed:', error)
     throw error
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {})
   }
 }

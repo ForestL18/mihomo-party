@@ -13,7 +13,10 @@ import {
   resourcesFilesDir,
   taskDir
 } from '../utils/dirs'
-import { copyFileSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, rmSync, writeFileSync } from 'fs'
+import { setQuitAction } from '../utils/quit-actions'
+
+let firewallPending = Promise.resolve()
 
 export function getFilePath(ext: string[]): string[] | undefined {
   return dialog.showOpenDialogSync({
@@ -42,9 +45,10 @@ export async function openUWPTool(): Promise<void> {
   await execFilePromise(uwpToolPath)
 }
 
-export async function setupFirewall(): Promise<void> {
-  const execPromise = promisify(exec)
-  const removeCommand = `
+export function setupFirewall(): Promise<void> {
+  const run = firewallPending.then(async () => {
+    const execPromise = promisify(exec)
+    const removeCommand = `
   $rules = @("mihomo", "mihomo-alpha", "Mihomo Party")
   foreach ($rule in $rules) {
     if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
@@ -52,16 +56,19 @@ export async function setupFirewall(): Promise<void> {
     }
   }
   `
-  const createCommand = `
+    const createCommand = `
   New-NetFirewallRule -DisplayName "mihomo" -Direction Inbound -Action Allow -Program "${mihomoCorePath('mihomo')}" -Enabled True -Profile Any -ErrorAction SilentlyContinue
   New-NetFirewallRule -DisplayName "mihomo-alpha" -Direction Inbound -Action Allow -Program "${mihomoCorePath('mihomo-alpha')}" -Enabled True -Profile Any -ErrorAction SilentlyContinue
   New-NetFirewallRule -DisplayName "Mihomo Party" -Direction Inbound -Action Allow -Program "${exePath()}" -Enabled True -Profile Any -ErrorAction SilentlyContinue
   `
 
-  if (process.platform === 'win32') {
-    await execPromise(removeCommand, { shell: 'powershell' })
-    await execPromise(createCommand, { shell: 'powershell' })
-  }
+    if (process.platform === 'win32') {
+      await execPromise(removeCommand, { shell: 'powershell' })
+      await execPromise(createCommand, { shell: 'powershell' })
+    }
+  })
+  firewallPending = run.catch(() => {})
+  return run
 }
 
 export function setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
@@ -105,45 +112,57 @@ const elevateTaskXml = `<?xml version="1.0" encoding="UTF-16"?>
 `
 
 export function createElevateTask(): void {
-  const taskFilePath = path.join(taskDir(), `mihomo-party-run.xml`)
+  const taskFilePath = path.join(taskDir(), `mihomo-party-run.${process.pid}.xml`)
+  const targetRunExe = path.join(taskDir(), 'mihomo-party-run.exe')
   writeFileSync(taskFilePath, Buffer.from(`\ufeff${elevateTaskXml}`, 'utf-16le'))
-  copyFileSync(
-    path.join(resourcesFilesDir(), 'mihomo-party-run.exe'),
-    path.join(taskDir(), 'mihomo-party-run.exe')
-  )
-  execSync(
-    `%SystemRoot%\\System32\\schtasks.exe /create /tn "mihomo-party-run" /xml "${taskFilePath}" /f`,
-    { windowsHide: true }
-  )
+  try {
+    try {
+      copyFileSync(path.join(resourcesFilesDir(), 'mihomo-party-run.exe'), targetRunExe)
+    } catch (error) {
+      if (!existsSync(targetRunExe)) throw error
+    }
+    execSync(
+      `%SystemRoot%\\System32\\schtasks.exe /create /tn "mihomo-party-run" /xml "${taskFilePath}" /f`,
+      { windowsHide: true }
+    )
+  } finally {
+    try {
+      rmSync(taskFilePath, { force: true })
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function resetAppConfig(): void {
-  if (process.platform === 'win32') {
-    spawn(
-      'cmd',
-      [
-        '/C',
-        `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
-      ],
-      {
-        shell: true,
-        detached: true,
-        windowsHide: true
-      }
-    ).unref()
-  } else {
-    const script = `while kill -0 ${process.pid} 2>/dev/null; do
+  setQuitAction(() => {
+    if (process.platform === 'win32') {
+      spawn(
+        'cmd',
+        [
+          '/C',
+          `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
+        ],
+        {
+          shell: true,
+          detached: true,
+          windowsHide: true
+        }
+      ).unref()
+    } else {
+      const script = `while kill -0 ${process.pid} 2>/dev/null; do
   sleep 0.1
 done
   rm -rf '${dataDir()}'
   ${process.argv.join(' ')} & disown
 exit
 `
-    spawn('sh', ['-c', `"${script}"`], {
-      shell: true,
-      detached: true,
-      stdio: 'ignore'
-    })
-  }
+      spawn('sh', ['-c', `"${script}"`], {
+        shell: true,
+        detached: true,
+        stdio: 'ignore'
+      })
+    }
+  })
   app.quit()
 }

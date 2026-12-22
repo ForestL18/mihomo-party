@@ -73,25 +73,19 @@ async function updateGist(token: string, id: string, content: string): Promise<v
   )
 }
 
-export async function getGistUrl(): Promise<string> {
-  const { githubToken } = await getAppConfig()
-  if (!githubToken) return ''
-  const gists = await listGists(githubToken)
-  const gist = gists.find((gist) => gist.description === 'Auto Synced Mihomo Party Runtime Config')
-  if (gist) {
-    return gist.html_url
-  } else {
-    await uploadRuntimeConfig()
-    const gists = await listGists(githubToken)
-    const gist = gists.find(
-      (gist) => gist.description === 'Auto Synced Mihomo Party Runtime Config'
-    )
-    if (!gist) throw new Error('Gist not found')
-    return gist.html_url
-  }
+let gistPending = Promise.resolve()
+let uploadPending = false
+
+function serializeGist<T>(action: () => Promise<T>): Promise<T> {
+  const result = gistPending.then(action)
+  gistPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
 }
 
-export async function uploadRuntimeConfig(): Promise<void> {
+async function uploadRuntimeConfigInternal(): Promise<void> {
   const { githubToken } = await getAppConfig()
   if (!githubToken) return
   const gists = await listGists(githubToken)
@@ -102,4 +96,34 @@ export async function uploadRuntimeConfig(): Promise<void> {
   } else {
     await createGist(githubToken, config)
   }
+}
+
+export function getGistUrl(): Promise<string> {
+  return serializeGist(async () => {
+    const { githubToken } = await getAppConfig()
+    if (!githubToken) return ''
+    const gists = await listGists(githubToken)
+    const gist = gists.find(
+      (gist) => gist.description === 'Auto Synced Mihomo Party Runtime Config'
+    )
+    if (gist) {
+      return gist.html_url
+    }
+    await uploadRuntimeConfigInternal()
+    const refreshed = await listGists(githubToken)
+    const created = refreshed.find(
+      (gist) => gist.description === 'Auto Synced Mihomo Party Runtime Config'
+    )
+    if (!created) throw new Error('Gist not found')
+    return created.html_url
+  })
+}
+
+export function uploadRuntimeConfig(): Promise<void> {
+  if (uploadPending) return gistPending
+  uploadPending = true
+  return serializeGist(async () => {
+    uploadPending = false
+    await uploadRuntimeConfigInternal()
+  })
 }

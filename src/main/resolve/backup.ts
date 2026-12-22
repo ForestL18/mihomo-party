@@ -1,6 +1,18 @@
-import { getAppConfig } from '../config'
+import {
+  flushAppConfig,
+  flushControledMihomoConfig,
+  flushOverrideConfig,
+  flushProfileConfig,
+  getAppConfig,
+  resetAppConfigCache,
+  resetControledMihomoConfigCache,
+  resetOverrideConfigCache,
+  resetProfileConfigCache
+} from '../config'
 import dayjs from 'dayjs'
 import AdmZip from 'adm-zip'
+import { existsSync } from 'fs'
+import path from 'path'
 import {
   appConfigPath,
   controledMihomoConfigPath,
@@ -12,57 +24,122 @@ import {
   subStoreDir,
   themesDir
 } from '../utils/dirs'
+import { clearProfileUpdaters } from '../core/profileUpdater'
+import { stopCore } from '../core/manager'
+import { stopSSIDCheck } from '../sys/ssid'
+import { stopSubStoreBackendServer, stopSubStoreFrontendServer } from './server'
 
-export async function webdavBackup(): Promise<boolean> {
-  const { createClient } = await import('webdav/dist/node/index.js')
-  const {
-    webdavUrl = '',
-    webdavUsername = '',
-    webdavPassword = '',
-    webdavDir = 'mihomo-party'
-  } = await getAppConfig()
-  const zip = new AdmZip()
+let backupPending = Promise.resolve()
 
-  zip.addLocalFile(appConfigPath())
-  zip.addLocalFile(controledMihomoConfigPath())
-  zip.addLocalFile(profileConfigPath())
-  zip.addLocalFile(overrideConfigPath())
-  zip.addLocalFolder(themesDir(), 'themes')
-  zip.addLocalFolder(profilesDir(), 'profiles')
-  zip.addLocalFolder(overrideDir(), 'override')
-  zip.addLocalFolder(subStoreDir(), 'substore')
-  const date = new Date()
-  const zipFileName = `${process.platform}_${dayjs(date).format('YYYY-MM-DD_HH-mm-ss')}.zip`
-
-  const client = createClient(webdavUrl, {
-    username: webdavUsername,
-    password: webdavPassword
-  })
-  try {
-    await client.createDirectory(webdavDir)
-  } catch {
-    // ignore
-  }
-
-  return await client.putFileContents(`${webdavDir}/${zipFileName}`, zip.toBuffer())
+function serializeBackup<T>(operation: () => Promise<T>): Promise<T> {
+  const result = backupPending.then(operation)
+  backupPending = result.then(
+    () => {},
+    () => {}
+  )
+  return result
 }
 
-export async function webdavRestore(filename: string): Promise<void> {
-  const { createClient } = await import('webdav/dist/node/index.js')
-  const {
-    webdavUrl = '',
-    webdavUsername = '',
-    webdavPassword = '',
-    webdavDir = 'mihomo-party'
-  } = await getAppConfig()
+const tempFilePattern = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-  const client = createClient(webdavUrl, {
-    username: webdavUsername,
-    password: webdavPassword
+async function flushAllConfigs(): Promise<void> {
+  await Promise.allSettled([
+    flushAppConfig(),
+    flushControledMihomoConfig(),
+    flushProfileConfig(),
+    flushOverrideConfig()
+  ])
+}
+
+async function resetAllConfigCaches(): Promise<void> {
+  await Promise.all([
+    resetAppConfigCache(),
+    resetControledMihomoConfigCache(),
+    resetProfileConfigCache(),
+    resetOverrideConfigCache()
+  ])
+}
+
+function addFolderSafely(zip: AdmZip, localPath: string, zipPath: string): void {
+  if (!existsSync(localPath)) return
+  zip.addLocalFolder(localPath, zipPath, (filePath) => !tempFilePattern.test(filePath))
+}
+
+function assertSafeZipEntries(zip: AdmZip, destRoot: string): void {
+  const resolvedRoot = path.resolve(destRoot)
+  for (const entry of zip.getEntries()) {
+    const resolvedTarget = path.resolve(resolvedRoot, entry.entryName)
+    if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Unsafe backup entry path: ${entry.entryName}`)
+    }
+  }
+}
+
+export function webdavBackup(): Promise<boolean> {
+  return serializeBackup(async () => {
+    const { createClient } = await import('webdav/dist/node/index.js')
+    await flushAllConfigs()
+    const {
+      webdavUrl = '',
+      webdavUsername = '',
+      webdavPassword = '',
+      webdavDir = 'mihomo-party'
+    } = await getAppConfig()
+    const zip = new AdmZip()
+
+    zip.addLocalFile(appConfigPath())
+    zip.addLocalFile(controledMihomoConfigPath())
+    zip.addLocalFile(profileConfigPath())
+    zip.addLocalFile(overrideConfigPath())
+    addFolderSafely(zip, themesDir(), 'themes')
+    addFolderSafely(zip, profilesDir(), 'profiles')
+    addFolderSafely(zip, overrideDir(), 'override')
+    addFolderSafely(zip, subStoreDir(), 'substore')
+    const date = new Date()
+    const zipFileName = `${process.platform}_${dayjs(date).format('YYYY-MM-DD_HH-mm-ss')}.zip`
+
+    const client = createClient(webdavUrl, {
+      username: webdavUsername,
+      password: webdavPassword
+    })
+    try {
+      await client.createDirectory(webdavDir)
+    } catch {
+      // ignore
+    }
+
+    return await client.putFileContents(`${webdavDir}/${zipFileName}`, zip.toBuffer())
   })
-  const zipData = await client.getFileContents(`${webdavDir}/${filename}`)
-  const zip = new AdmZip(zipData as Buffer)
-  zip.extractAllTo(dataDir(), true)
+}
+
+export function webdavRestore(filename: string): Promise<void> {
+  return serializeBackup(async () => {
+    const { createClient } = await import('webdav/dist/node/index.js')
+    const {
+      webdavUrl = '',
+      webdavUsername = '',
+      webdavPassword = '',
+      webdavDir = 'mihomo-party'
+    } = await getAppConfig()
+
+    const client = createClient(webdavUrl, {
+      username: webdavUsername,
+      password: webdavPassword
+    })
+    const zipData = await client.getFileContents(`${webdavDir}/${filename}`)
+    const zip = new AdmZip(zipData as Buffer)
+    assertSafeZipEntries(zip, dataDir())
+
+    // Quiesce background writers, Sub-Store worker, and core before overwriting dataDir.
+    clearProfileUpdaters()
+    stopSSIDCheck()
+    await Promise.allSettled([stopSubStoreBackendServer(), stopSubStoreFrontendServer()])
+    await stopCore()
+    await flushAllConfigs()
+
+    zip.extractAllTo(dataDir(), true)
+    await resetAllConfigCaches()
+  })
 }
 
 export async function listWebdavBackups(): Promise<string[]> {
