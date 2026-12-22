@@ -161,7 +161,7 @@ const EditInfoModal: React.FC<Props> = (props) => {
                   </div>
                 )
               })}
-              <Dropdown>
+              <Dropdown disableAnimation>
                 <DropdownTrigger>
                   <Button fullWidth size="sm" variant="flat" color="default">
                     <FaPlus />

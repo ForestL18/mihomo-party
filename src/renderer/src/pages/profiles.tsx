@@ -313,6 +313,7 @@ const Profiles: React.FC = () => {
           </Button>
           {useSubStore && (
             <Dropdown
+              disableAnimation
               onOpenChange={() => {
                 mutateSubs()
                 mutateCollections()
@@ -387,7 +388,7 @@ const Profiles: React.FC = () => {
               </DropdownMenu>
             </Dropdown>
           )}
-          <Dropdown>
+          <Dropdown disableAnimation>
             <DropdownTrigger>
               <Button className="ml-2 new-profile" size="sm" isIconOnly color="primary">
                 <FaPlus />

@@ -99,6 +99,7 @@ const GeneralConfig: React.FC = () => {
       <SettingCard>
         <SettingItem title={t('settings.language')} divider>
           <Select
+            disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
             size="sm"
@@ -278,6 +279,7 @@ const GeneralConfig: React.FC = () => {
           divider
         >
           <Select
+            disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
             size="sm"
@@ -485,6 +487,7 @@ const GeneralConfig: React.FC = () => {
         >
           {customThemes && (
             <Select
+              disableAnimation
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[60%]"
               size="sm"

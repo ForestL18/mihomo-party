@@ -93,7 +93,7 @@ const CopyableSettingItem: React.FC<{
     <SettingItem
       title={title}
       actions={
-        <Dropdown>
+        <Dropdown disableAnimation>
           <DropdownTrigger>
             <Button title={t('connections.detail.copyRule')} isIconOnly size="sm" variant="light">
               <BiCopy className="text-lg" />

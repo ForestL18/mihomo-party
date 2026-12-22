@@ -184,6 +184,7 @@ const Mihomo: React.FC = () => {
             divider
           >
             <Select
+              disableAnimation
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
@@ -807,6 +808,7 @@ const Mihomo: React.FC = () => {
           </SettingItem>
           <SettingItem title={t('mihomo.logLevel')} divider>
             <Select
+              disableAnimation
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
@@ -826,6 +828,7 @@ const Mihomo: React.FC = () => {
           </SettingItem>
           <SettingItem title={t('mihomo.findProcess')} divider>
             <Select
+              disableAnimation
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"

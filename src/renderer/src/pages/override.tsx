@@ -206,7 +206,7 @@ const Override: React.FC = () => {
           >
             {t('override.import')}
           </Button>
-          <Dropdown>
+          <Dropdown disableAnimation>
             <DropdownTrigger>
               <Button className="ml-2" size="sm" isIconOnly color="primary">
                 <FaPlus />

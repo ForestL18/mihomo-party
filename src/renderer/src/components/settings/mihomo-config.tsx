@@ -121,6 +121,7 @@ const MihomoConfig: React.FC = () => {
     <SettingCard>
       <SettingItem title={t('mihomo.memoryLimit')} help={t('mihomo.memoryLimitTooltip')} divider>
         <Select
+          disableAnimation
           size="sm"
           className="w-[40%]"
           aria-label={t('mihomo.memoryLimit')}
@@ -235,6 +236,7 @@ const MihomoConfig: React.FC = () => {
       </SettingItem>
       <SettingItem title={t('mihomo.proxyColumns.title')} divider>
         <Select
+          disableAnimation
           classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
           className="w-[150px]"
           size="sm"
@@ -255,6 +257,7 @@ const MihomoConfig: React.FC = () => {
       {platform === 'win32' && (
         <SettingItem title={t('mihomo.cpuPriority.title')} divider>
           <Select
+            disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
             size="sm"

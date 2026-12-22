@@ -175,6 +175,7 @@ const Connections: React.FC = () => {
           />
 
           <Select
+            disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             size="sm"
             className="w-[180px] min-w-[131px]"
