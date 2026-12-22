@@ -33,11 +33,19 @@ async function readProfileConfig(force = false): Promise<IProfileConfig> {
   return profileConfig
 }
 
-export function getProfileConfig(force = false): Promise<IProfileConfig> {
+export async function getProfileConfig(force = false): Promise<IProfileConfig> {
   if (!force && profileConfig && typeof profileConfig === 'object') {
-    return Promise.resolve(profileConfig)
+    return profileConfig
   }
-  return commit(() => readProfileConfig(force))
+  if (force) {
+    return commit(() => readProfileConfig(true))
+  }
+  // Avoid entering commit(P) on cold-cache reads so callers holding E/G never acquire P.
+  // All writes use writeAtomic(), so direct reads always observe a complete YAML file.
+  const data = await readFile(profileConfigPath(), 'utf-8')
+  const parsed = yaml.parse(data, { merge: true }) || { items: [] }
+  const normalized = typeof parsed === 'object' ? parsed : { items: [] }
+  return (profileConfig ??= normalized)
 }
 
 // Downloads can run concurrently. Serialize the final check, file changes and
@@ -68,6 +76,7 @@ export function withProfileConfigLock<T>(action: () => Promise<T>): Promise<T> {
       return await action()
     } finally {
       profileConfig = undefined
+      await readProfileConfig(true).catch(() => {})
     }
   })
 }

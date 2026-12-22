@@ -90,6 +90,8 @@ let owner: OwnedCore | undefined
 let watchdog: NodeJS.Timeout | undefined
 let handingOff = false
 let handoffQueued = false
+let handoffEpoch = 0
+let restoring = false
 let closing = false
 let pendingStops = 0
 let ownershipChecked = false
@@ -100,6 +102,10 @@ let externalUpgradeSeen = false
 let lastCoreContext: CoreLaunchContext | undefined
 let pending = Promise.resolve()
 const stoppingChildren = new WeakSet<ChildProcess>()
+
+export function isCoreClosing(): boolean {
+  return closing
+}
 
 // A delayed close from an old process must never restart its replacement.
 function exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -135,7 +141,7 @@ chokidar
   })
   .on('unlinkDir', (changedPath) => {
     if (!isMetaUpdateDir(changedPath)) return
-    if (!ownershipChecked || closing || handingOff) return
+    if (!ownershipChecked || closing || handingOff || restoring) return
     externalUpgradeSeen = true
     if (activeUpgrade) return
     const generation = coreGeneration
@@ -146,6 +152,7 @@ chokidar
       if (
         closing ||
         handingOff ||
+        restoring ||
         !ownershipChecked ||
         activeUpgrade ||
         coreGeneration !== generation ||
@@ -157,7 +164,7 @@ chokidar
       await stopCurrent(true)
       await startCore()
     }).catch((error) => {
-      if (!closing && !handingOff) report(error)
+      if (!closing && !handingOff && !restoring) report(error)
     })
   })
 
@@ -172,17 +179,17 @@ function selectEndpoint(id?: string): void {
 // Serialized with restart and handoff. No retry can race a stop in progress.
 function recoverIfCurrent(isCurrent: () => boolean): void {
   void exclusive(async () => {
-    if (!isCurrent() || closing || handingOff) return
+    if (!isCurrent() || closing || handingOff || restoring) return
     await stopCurrent(true)
     await startCore()
   }).catch((error) => {
-    if (!closing) report(error)
+    if (!closing && !restoring) report(error)
   })
 }
 
 export function startOrResumeCore(): Promise<boolean> {
   return exclusive(async () => {
-    if (closing) return false
+    if (closing || restoring) return false
     let logLevel: IMihomoConfig['log-level'] | undefined
     const recovered = await takeOverCore(async (id) => {
       selectEndpoint(id)
@@ -218,6 +225,7 @@ export function startOrResumeCore(): Promise<boolean> {
 
 function checkNotClosing(): void {
   if (closing) throw new Error('Core is shutting down')
+  if (restoring) throw new Error('Core is restoring backup')
 }
 
 async function startCore(detached = false): Promise<void> {
@@ -332,6 +340,13 @@ async function startCore(detached = false): Promise<void> {
               dnsApplied = true
             } catch (error) {
               log(`set dns failed, ${error}`)
+            }
+          } else if (dnsApplied && !active.tun?.enable) {
+            try {
+              await recoverDNS()
+              dnsApplied = false
+            } catch (error) {
+              log(`recover dns failed, ${error}`)
             }
           }
           let fd: number | undefined
@@ -495,9 +510,24 @@ async function stopCurrent(reclaimOrphans = false): Promise<void> {
   }
 }
 
-export async function suspendCoreForRestore(): Promise<void> {
+export async function beginRestoreSuspend(): Promise<void> {
+  if (closing || handingOff) throw new Error('Core is shutting down')
+  if (restoring) throw new Error('Core is restoring backup')
+  restoring = true
   upgradeAbort?.abort(new Error('Core is restoring backup'))
-  await exclusive(() => stopCurrent())
+  try {
+    await exclusive(async () => {
+      if (closing || handingOff) throw new Error('Core is shutting down')
+      await stopCurrent()
+    })
+  } catch (error) {
+    restoring = false
+    throw error
+  }
+}
+
+export function endRestoreSuspend(): void {
+  restoring = false
 }
 
 export async function stopCore(): Promise<void> {
@@ -505,6 +535,8 @@ export async function stopCore(): Promise<void> {
   // clearing the system proxy. Never allow a late callback to start a new core.
   pendingStops++
   closing = true
+  handoffEpoch++
+  handingOff = false
   upgradeAbort?.abort(new Error('Core is shutting down'))
   try {
     await exclusive(() => stopCurrent())
@@ -526,6 +558,7 @@ export async function restartCore(options: RestartCoreOptions = {}): Promise<voi
   try {
     await exclusive(async () => {
       if (closing || handingOff) throw new Error('Core is shutting down')
+      if (restoring) throw new Error('Core is restoring backup')
       const wasRunning = hasRunningCore()
       await options.beforeRestart?.()
       try {
@@ -533,7 +566,7 @@ export async function restartCore(options: RestartCoreOptions = {}): Promise<voi
       } catch (error) {
         if (options.rollback) {
           await options.rollback()
-          if (wasRunning && !hasRunningCore() && !closing) {
+          if (wasRunning && !hasRunningCore() && !closing && !restoring) {
             await startCore()
           }
         }
@@ -542,7 +575,7 @@ export async function restartCore(options: RestartCoreOptions = {}): Promise<voi
     })
   } catch (error) {
     if (options.throwOnError) throw error
-    if (!closing && !handingOff) report(error)
+    if (!closing && !handingOff && !restoring) report(error)
   }
 }
 
@@ -557,6 +590,7 @@ export function upgradeCore(): Promise<void> {
 
 async function upgradeCoreInternal(): Promise<void> {
   if (closing || handingOff) throw new Error('Core is shutting down')
+  if (restoring) throw new Error('Core is restoring backup')
   if (!ownershipChecked) throw new Error('Core ownership has not been checked')
   const { core = 'mihomo' } = await getAppConfig()
   const targetCore: CoreChannel = core === 'mihomo-alpha' ? 'mihomo-alpha' : 'mihomo'
@@ -573,6 +607,7 @@ async function upgradeCoreInternal(): Promise<void> {
   let staged: StagedCoreBinary | undefined
   try {
     if (closing || handingOff) throw new Error('Core is shutting down')
+    if (restoring) throw new Error('Core is restoring backup')
     staged = await prepareCoreUpgrade({
       core: targetCore,
       corePath,
@@ -583,7 +618,13 @@ async function upgradeCoreInternal(): Promise<void> {
     })
     const readyStaged = staged
     await exclusive(async () => {
+      if (controller.signal.aborted) {
+        throw controller.signal.reason instanceof Error
+          ? controller.signal.reason
+          : new Error('Core upgrade aborted')
+      }
       if (closing || handingOff) throw new Error('Core is shutting down')
+      if (restoring) throw new Error('Core is restoring backup')
       const { core: latestCore = 'mihomo' } = await getAppConfig()
       const activeCore: CoreChannel = latestCore === 'mihomo-alpha' ? 'mihomo-alpha' : 'mihomo'
       if (activeCore !== targetCore) {
@@ -600,7 +641,7 @@ async function upgradeCoreInternal(): Promise<void> {
         await rollbackCoreBinary(backup).catch((rollbackError) =>
           log(`Cannot restore previous core binary: ${rollbackError}`)
         )
-        if (wasRunning && !hasRunningCore() && !closing) {
+        if (wasRunning && !hasRunningCore() && !closing && !restoring) {
           await startCore().catch((restoreError) =>
             log(`Cannot restart previous core after upgrade rollback: ${restoreError}`)
           )
@@ -618,6 +659,7 @@ async function upgradeCoreInternal(): Promise<void> {
 export function patchCoreRuntime(patch: Partial<IMihomoConfig>): Promise<void> {
   return exclusive(async () => {
     if (closing || handingOff) throw new Error('Core is shutting down')
+    if (restoring) throw new Error('Core is restoring backup')
     await patchMihomoConfig(patch)
     if (patch['log-level']) setStreamCore(patch['log-level'])
     await generateProfile()
@@ -627,6 +669,7 @@ export function patchCoreRuntime(patch: Partial<IMihomoConfig>): Promise<void> {
 export function applyCoreConfigPatch(patch: Partial<IMihomoConfig>): Promise<void> {
   return exclusive(async () => {
     if (closing || handingOff) throw new Error('Core is shutting down')
+    if (restoring) throw new Error('Core is restoring backup')
     await patchControledMihomoConfig(patch, { skipGenerate: true })
     await patchMihomoConfig(patch)
     if (patch['log-level']) setStreamCore(patch['log-level'])
@@ -644,8 +687,9 @@ export function patchControledAndRestart(patch: Partial<IMihomoConfig>): Promise
 }
 
 export async function quitWithoutCore(options?: { shouldAbort?: () => boolean }): Promise<void> {
-  if (handoffQueued || handingOff || closing) return
+  if (handoffQueued || handingOff || closing || restoring) return
   handoffQueued = true
+  let myEpoch = -1
   try {
     const shouldExit = await exclusive(async () => {
       checkNotClosing()
@@ -661,6 +705,7 @@ export async function quitWithoutCore(options?: { shouldAbort?: () => boolean })
         if (!owner) throw new Error(i18next.t('common.notification.restartRequired'))
       }
       handingOff = true
+      myEpoch = ++handoffEpoch
       upgradeAbort?.abort(new Error('Core is shutting down'))
       if (config.nativeLightMode && process.platform === 'win32' && app.isPackaged) {
         await launchLightTray(owner!, config.language ?? 'en-US', config.hideNativeTrayIcon)
@@ -669,15 +714,15 @@ export async function quitWithoutCore(options?: { shouldAbort?: () => boolean })
         try {
           await startCore(true)
         } catch (error) {
-          if (!closing && wasRunning && !hasRunningCore()) await startCore()
+          if (!closing && !restoring && wasRunning && !hasRunningCore()) await startCore()
           throw error
         }
       }
       checkNotClosing()
       await startMonitor(true).catch((error) => log(`Traffic monitor unavailable: ${error}`))
-      if (closing) {
+      if (closing || restoring || handoffEpoch !== myEpoch) {
         await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
-        handingOff = false
+        if (handoffEpoch === myEpoch) handingOff = false
         return false
       }
       await Promise.allSettled([
@@ -686,9 +731,9 @@ export async function quitWithoutCore(options?: { shouldAbort?: () => boolean })
         flushOverrideConfig(),
         flushSysProxy()
       ])
-      if (closing) {
+      if (closing || restoring || handoffEpoch !== myEpoch) {
         await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
-        handingOff = false
+        if (handoffEpoch === myEpoch) handingOff = false
         return false
       }
       return true
@@ -697,15 +742,32 @@ export async function quitWithoutCore(options?: { shouldAbort?: () => boolean })
     // Flush profile writes AFTER releasing exclusive() so any profile.commit()
     // queued on restartCore() immediately fails fast on handingOff instead of AB-BA deadlocking.
     await flushProfileConfig().catch(() => {})
-    if (closing) {
+    if (closing || restoring || !handingOff || handoffEpoch !== myEpoch) {
       await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
-      handingOff = false
+      if (handoffEpoch === myEpoch) handingOff = false
+      return
+    }
+    if (options?.shouldAbort?.()) {
+      await stopMonitor().catch((error) => log(`Cannot stop traffic monitor: ${error}`))
+      await exclusive(async () => {
+        if (closing || restoring || handoffEpoch !== myEpoch) return
+        handingOff = false
+        if (owner) {
+          await releaseLightTray(owner).catch((error) =>
+            log(`Cannot release light tray after aborted handoff: ${error}`)
+          )
+        } else {
+          await startCore().catch((error) =>
+            log(`Cannot recover core after aborted handoff: ${error}`)
+          )
+        }
+      })
       return
     }
     app.exit()
   } catch (error) {
-    handingOff = false
-    if (!closing) dialog.showErrorBox('Mihomo Party', String(error))
+    if (handoffEpoch === myEpoch) handingOff = false
+    if (!closing && !restoring) dialog.showErrorBox('Mihomo Party', String(error))
   } finally {
     handoffQueued = false
   }
@@ -744,6 +806,7 @@ async function checkProfile(
 export function manualGrantCorePermition(): Promise<void> {
   return exclusive(async () => {
     if (closing || handingOff) throw new Error('Core is shutting down')
+    if (restoring) throw new Error('Core is restoring backup')
     if (activeUpgrade) throw new Error('Core upgrade in progress')
     const { core = 'mihomo' } = await getAppConfig()
     const corePath = mihomoCorePath(core)

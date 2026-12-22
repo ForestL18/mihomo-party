@@ -51,7 +51,7 @@ const TunSwitcher: React.FC<Props> = (props) => {
     } catch (e) {
       alert(e)
     } finally {
-      mutateControledMihomoConfig()
+      await mutateControledMihomoConfig()
       setToggling(false)
     }
   }

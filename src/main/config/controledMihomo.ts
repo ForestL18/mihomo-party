@@ -47,11 +47,11 @@ export function getControledMihomoConfig(force = false): Promise<Partial<IMihomo
   return commitControled(() => readControledMihomoConfig(force))
 }
 
-export function patchControledMihomoConfig(
+export async function patchControledMihomoConfig(
   patch: Partial<IMihomoConfig>,
   options: { skipGenerate?: boolean } = {}
 ): Promise<void> {
-  return commitControled(async () => {
+  await commitControled(async () => {
     const { useNameserverPolicy, controlDns = true, controlSniff = true } = await getAppConfig()
     const current = structuredClone(await readControledMihomoConfig())
     if (!controlDns) {
@@ -87,10 +87,10 @@ export function patchControledMihomoConfig(
     }
     await writeAtomic(controledMihomoConfigPath(), yaml.stringify(next))
     controledMihomoConfig = next
-    if (!options.skipGenerate) {
-      await generateProfile()
-    }
   })
+  if (!options.skipGenerate) {
+    await generateProfile()
+  }
 }
 
 export function flushControledMihomoConfig(): Promise<void> {

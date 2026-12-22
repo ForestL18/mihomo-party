@@ -71,8 +71,6 @@ export const OverrideConfigProvider: React.FC<{ children: ReactNode }> = ({ chil
   const updateOverrideItem = async (item: IOverrideItem): Promise<void> => {
     try {
       await update(item)
-    } catch (e) {
-      alert(e)
     } finally {
       mutateOverrideConfig()
     }

@@ -9,6 +9,7 @@ import { FaNetworkWired } from 'react-icons/fa'
 import { IoMdCloudDownload } from 'react-icons/io'
 import {
   mihomoUpgrade,
+  patchAppConfig as patchAppConfigIpc,
   patchControledAndRestart,
   refreshSysProxyIfEnabled,
   restartCore,
@@ -26,7 +27,7 @@ const CoreMap = {
 
 const Mihomo: React.FC = () => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const {
     core = 'mihomo',
     maxLogDays = 7,
@@ -118,23 +119,26 @@ const Mihomo: React.FC = () => {
     setSkipAuthPrefixesInput(skipAuthPrefixes)
   }, [skipAuthPrefixesKey])
 
-  const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<void> => {
+  const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<boolean> => {
     try {
       await patchControledAndRestart(patch)
+      return true
     } catch (e) {
       alert(e)
+      return false
     } finally {
       await mutateControledMihomoConfig()
     }
   }
 
-  const handleConfigChangeWithRestart = async (key: string, value: any) => {
+  const handleConfigChangeWithRestart = async (key: string, value: unknown): Promise<void> => {
     try {
-      await patchAppConfig({ [key]: value })
+      await patchAppConfigIpc({ [key]: value })
       await restartCore()
     } catch (e) {
       alert(e)
     } finally {
+      await mutateAppConfig()
       window.dispatchEvent(new Event('mihomo-core-changed'))
     }
   }
@@ -208,9 +212,11 @@ const Mihomo: React.FC = () => {
                     if (savingMixedPort) return
                     setSavingMixedPort(true)
                     try {
-                      await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
-                      await startSubStoreBackendServer()
-                      await refreshSysProxyIfEnabled()
+                      const ok = await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
+                      if (ok) {
+                        await startSubStoreBackendServer()
+                        await refreshSysProxyIfEnabled()
+                      }
                     } catch (e) {
                       alert(e)
                     } finally {

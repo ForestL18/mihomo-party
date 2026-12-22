@@ -1,4 +1,4 @@
-import { app, globalShortcut, ipcMain, Notification } from 'electron'
+import { app, dialog, globalShortcut, ipcMain, Notification } from 'electron'
 import { mainWindow, triggerMainWindow } from '..'
 import { getAppConfig, getControledMihomoConfig, patchControledMihomoConfig } from '../config'
 import { toggleSysProxy } from '../sys/sysproxy'
@@ -84,8 +84,8 @@ function createShortcutCallback(action: string): () => void | Promise<void> {
               nextEnable ? 'common.notification.tunEnabled' : 'common.notification.tunDisabled'
             )
           }).show()
-        } catch {
-          // ignore
+        } catch (error) {
+          dialog.showErrorBox(i18next.t('mihomo.error.coreStartFailed'), String(error))
         } finally {
           mainWindow?.webContents.send('controledMihomoConfigUpdated')
           floatingWindow?.webContents.send('controledMihomoConfigUpdated')
@@ -151,6 +151,13 @@ function createShortcutCallback(action: string): () => void | Promise<void> {
   }
 }
 
+function isOwnedByOtherAction(accelerator: string, action: string): boolean {
+  for (const [otherAction, acc] of registeredShortcuts.entries()) {
+    if (otherAction !== action && acc === accelerator) return true
+  }
+  return false
+}
+
 export function registerShortcut(
   oldShortcut: string,
   newShortcut: string,
@@ -158,19 +165,23 @@ export function registerShortcut(
 ): Promise<boolean> {
   return serializeShortcut(async () => {
     const callback = createShortcutCallback(action)
-    const current = registeredShortcuts.get(action) || oldShortcut
+    const ownedCurrent = registeredShortcuts.get(action)
+    const fallbackOld = oldShortcut && !isOwnedByOtherAction(oldShortcut, action) ? oldShortcut : ''
+    const current = ownedCurrent ?? fallbackOld
     if (newShortcut === '') {
       if (current) {
         globalShortcut.unregister(current)
         registeredShortcuts.delete(action)
       }
-      if (oldShortcut && oldShortcut !== current) {
-        globalShortcut.unregister(oldShortcut)
+      if (fallbackOld && fallbackOld !== current) {
+        globalShortcut.unregister(fallbackOld)
       }
       return true
     }
-    if (current === newShortcut && globalShortcut.isRegistered(newShortcut)) {
-      registeredShortcuts.set(action, newShortcut)
+    if (isOwnedByOtherAction(newShortcut, action)) {
+      return false
+    }
+    if (ownedCurrent === newShortcut && globalShortcut.isRegistered(newShortcut)) {
       return true
     }
     const ok = globalShortcut.register(newShortcut, callback)
@@ -180,8 +191,8 @@ export function registerShortcut(
     if (current && current !== newShortcut) {
       globalShortcut.unregister(current)
     }
-    if (oldShortcut && oldShortcut !== current && oldShortcut !== newShortcut) {
-      globalShortcut.unregister(oldShortcut)
+    if (fallbackOld && fallbackOld !== current && fallbackOld !== newShortcut) {
+      globalShortcut.unregister(fallbackOld)
     }
     registeredShortcuts.set(action, newShortcut)
     return true

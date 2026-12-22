@@ -2,7 +2,7 @@ import { Button, Input } from '@heroui/react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import React, { KeyboardEvent, useState } from 'react'
+import React, { KeyboardEvent, useEffect, useState } from 'react'
 import { platform } from '@renderer/utils/init'
 import { registerShortcut } from '@renderer/utils/ipc'
 import { useTranslation } from 'react-i18next'
@@ -151,6 +151,10 @@ const ShortcutInput: React.FC<{
   const { value, action, patchAppConfig } = props
   const [inputValue, setInputValue] = useState(value)
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!saving) setInputValue(value)
+  }, [value, saving])
 
   const parseShortcut = (
     event: KeyboardEvent,

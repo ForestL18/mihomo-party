@@ -26,6 +26,27 @@ import { useTranslation } from 'react-i18next'
 const GROUP_EXPAND_STATE_KEY = 'proxy_group_expand_state'
 const inFlightIcons = new Set<string>()
 
+function getGroupProxies(
+  group: IMihomoMixedGroup,
+  query: string,
+  proxyDisplayOrder: string
+): (IMihomoProxy | IMihomoGroup)[] {
+  let groupProxies = group.all.filter((proxy) => proxy && includesIgnoreCase(proxy.name, query))
+  if (proxyDisplayOrder === 'delay') {
+    groupProxies = groupProxies.sort((a, b) => {
+      if (a.history.length === 0) return -1
+      if (b.history.length === 0) return 1
+      if (a.history[a.history.length - 1].delay === 0) return 1
+      if (b.history[b.history.length - 1].delay === 0) return -1
+      return a.history[a.history.length - 1].delay - b.history[b.history.length - 1].delay
+    })
+  }
+  if (proxyDisplayOrder === 'name') {
+    groupProxies = groupProxies.sort((a, b) => a.name.localeCompare(b.name))
+  }
+  return groupProxies
+}
+
 // 自定义 hook 用于管理展开状态（按分组名索引，避免切换 Global/Rule 或订阅后错位）
 const useProxyState = (
   groups: IMihomoMixedGroup[]
@@ -36,19 +57,24 @@ const useProxyState = (
   onScroll: (e: React.UIEvent<HTMLElement>) => void
 } => {
   const virtuosoRef = useRef<GroupedVirtuosoHandle>(null)
+  const legacyExpandRef = useRef<boolean[] | null>(null)
 
-  // 初始化展开状态（兼容旧版 boolean[] 存储）
+  // 初始化展开状态（兼容旧版 boolean[] 存储，若 groups 尚未加载则延后迁移避免清空）
   const [isOpen, setIsOpen] = useState<Record<string, boolean>>(() => {
     try {
       const savedState = localStorage.getItem(GROUP_EXPAND_STATE_KEY)
       if (!savedState) return {}
       const parsed = JSON.parse(savedState)
       if (Array.isArray(parsed)) {
-        const migrated: Record<string, boolean> = {}
-        groups.forEach((group, idx) => {
-          if (parsed[idx]) migrated[group.name] = true
-        })
-        return migrated
+        if (groups.length > 0) {
+          const migrated: Record<string, boolean> = {}
+          groups.forEach((group, idx) => {
+            if (parsed[idx]) migrated[group.name] = true
+          })
+          return migrated
+        }
+        legacyExpandRef.current = parsed
+        return {}
       }
       if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>
       return {}
@@ -58,8 +84,20 @@ const useProxyState = (
     }
   })
 
+  useEffect(() => {
+    if (!legacyExpandRef.current || groups.length === 0) return
+    const legacy = legacyExpandRef.current
+    legacyExpandRef.current = null
+    const migrated: Record<string, boolean> = {}
+    groups.forEach((group, idx) => {
+      if (legacy[idx]) migrated[group.name] = true
+    })
+    setIsOpen((prev) => ({ ...migrated, ...prev }))
+  }, [groups])
+
   // 保存展开状态
   useEffect(() => {
+    if (legacyExpandRef.current !== null) return
     try {
       localStorage.setItem(GROUP_EXPAND_STATE_KEY, JSON.stringify(isOpen))
     } catch (error) {
@@ -114,23 +152,9 @@ const Proxies: React.FC = () => {
     groups.forEach((group) => {
       if (isOpen[group.name]) {
         const query = searchValue[group.name] || ''
-        let groupProxies = group.all.filter(
-          (proxy) => proxy && includesIgnoreCase(proxy.name, query)
-        )
+        const groupProxies = getGroupProxies(group, query, proxyDisplayOrder)
         const count = Math.floor(groupProxies.length / cols)
         groupCounts.push(groupProxies.length % cols === 0 ? count : count + 1)
-        if (proxyDisplayOrder === 'delay') {
-          groupProxies = groupProxies.sort((a, b) => {
-            if (a.history.length === 0) return -1
-            if (b.history.length === 0) return 1
-            if (a.history[a.history.length - 1].delay === 0) return 1
-            if (b.history[b.history.length - 1].delay === 0) return -1
-            return a.history[a.history.length - 1].delay - b.history[b.history.length - 1].delay
-          })
-        }
-        if (proxyDisplayOrder === 'name') {
-          groupProxies = groupProxies.sort((a, b) => a.name.localeCompare(b.name))
-        }
         allProxies.push(groupProxies)
       } else {
         groupCounts.push(0)
@@ -417,21 +441,33 @@ const Proxies: React.FC = () => {
                             size="sm"
                             isIconOnly
                             onPress={() => {
+                              const scrollToCurrent = (
+                                targetProxies: (IMihomoProxy | IMihomoGroup)[]
+                              ): void => {
+                                let i = 0
+                                for (let j = 0; j < index; j++) {
+                                  i += groupCounts[j]
+                                }
+                                const proxyIdx = targetProxies.findIndex(
+                                  (proxy) => proxy.name === group.now
+                                )
+                                i += Math.floor(Math.max(0, proxyIdx) / cols)
+                                virtuosoRef.current?.scrollToIndex({
+                                  index: Math.floor(i),
+                                  align: 'start'
+                                })
+                              }
                               if (!isOpen[group.name]) {
+                                const targetProxies = getGroupProxies(
+                                  group,
+                                  searchValue[group.name] || '',
+                                  proxyDisplayOrder
+                                )
                                 setIsOpen((prev) => ({ ...prev, [group.name]: true }))
+                                requestAnimationFrame(() => scrollToCurrent(targetProxies))
+                              } else {
+                                scrollToCurrent(allProxies[index])
                               }
-                              let i = 0
-                              for (let j = 0; j < index; j++) {
-                                i += groupCounts[j]
-                              }
-                              i += Math.floor(
-                                allProxies[index].findIndex((proxy) => proxy.name === group.now) /
-                                  cols
-                              )
-                              virtuosoRef.current?.scrollToIndex({
-                                index: Math.floor(i),
-                                align: 'start'
-                              })
                             }}
                           >
                             <FaLocationCrosshairs className="text-lg text-foreground-500" />

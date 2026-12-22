@@ -11,6 +11,7 @@ import { mainWindow } from '..'
 export let floatingWindow: BrowserWindow | null = null
 let floatingPending = Promise.resolve()
 let floatingDesired = false
+let floatingReady = false
 
 function serializeFloating<T>(action: () => Promise<T>): Promise<T> {
   const result = floatingPending.then(action)
@@ -23,7 +24,7 @@ function serializeFloating<T>(action: () => Promise<T>): Promise<T> {
 
 async function createFloatingWindowInternal(): Promise<void> {
   if (floatingWindow && !floatingWindow.isDestroyed()) {
-    if (floatingWindow.isVisible()) floatingWindow.show()
+    if (floatingReady) floatingWindow.show()
     return
   }
   const floatingWindowState = windowStateKeeper({
@@ -31,9 +32,10 @@ async function createFloatingWindowInternal(): Promise<void> {
   })
   if (!floatingDesired) return
   if (floatingWindow && !floatingWindow.isDestroyed()) {
-    if (floatingWindow.isVisible()) floatingWindow.show()
+    if (floatingReady) floatingWindow.show()
     return
   }
+  floatingReady = false
   const win = new BrowserWindow({
     width: 120,
     height: 42,
@@ -68,6 +70,7 @@ async function createFloatingWindowInternal(): Promise<void> {
       if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
       await applyTheme(customTheme).catch(() => {})
       if (win !== floatingWindow || win.isDestroyed() || !floatingDesired) return
+      floatingReady = true
       win.show()
       win.setAlwaysOnTop(true, 'screen-saver')
     })()
@@ -86,6 +89,8 @@ async function createFloatingWindowInternal(): Promise<void> {
     ipcMain.off('updateFloatingWindow', update)
     if (floatingWindow === win) {
       floatingWindow = null
+      floatingDesired = false
+      floatingReady = false
       resetFloatingThemeKey()
     }
     syncStreams()
@@ -98,6 +103,7 @@ async function createFloatingWindowInternal(): Promise<void> {
 }
 
 async function closeFloatingWindowInternal(): Promise<void> {
+  floatingReady = false
   const win = floatingWindow
   if (win && !win.isDestroyed()) {
     win.destroy()
@@ -112,9 +118,8 @@ async function closeFloatingWindowInternal(): Promise<void> {
 }
 
 export function showFloatingWindow(): Promise<void> {
-  floatingDesired = true
   return serializeFloating(async () => {
-    if (!floatingDesired) return
+    floatingDesired = true
     await createFloatingWindowInternal()
   })
 }
@@ -125,18 +130,20 @@ export function triggerFloatingWindow(): Promise<void> {
       floatingDesired = false
       await patchAppConfig({ showFloatingWindow: false })
       await closeFloatingWindowInternal()
+      ipcMain.emit('updateTrayMenu')
     } else {
       floatingDesired = true
       await patchAppConfig({ showFloatingWindow: true })
       await createFloatingWindowInternal()
+      mainWindow?.webContents.send('appConfigUpdated')
+      ipcMain.emit('updateTrayMenu')
     }
   })
 }
 
 export function closeFloatingWindow(): Promise<void> {
-  floatingDesired = false
   return serializeFloating(async () => {
-    if (floatingDesired) return
+    floatingDesired = false
     await closeFloatingWindowInternal()
   })
 }

@@ -195,7 +195,10 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('updateOverrideItem', (_e, item) => ipcErrorWrapper(updateOverrideItem)(item))
   ipcMain.handle('getOverride', (_e, id, ext) => ipcErrorWrapper(getOverride)(id, ext))
   ipcMain.handle('setOverride', (_e, id, ext, str) => ipcErrorWrapper(setOverride)(id, ext, str))
-  ipcMain.handle('restartCore', ipcErrorWrapper(restartCore))
+  ipcMain.handle(
+    'restartCore',
+    ipcErrorWrapper(() => restartCore())
+  )
   ipcMain.handle('startMonitor', (_e, detached) => ipcErrorWrapper(startMonitor)(detached))
   ipcMain.handle('triggerSysProxy', (_e, enable) => ipcErrorWrapper(triggerSysProxy)(enable))
   ipcMain.handle('setSysProxyEnabled', (_e, enable) => ipcErrorWrapper(setSysProxyEnabled)(enable))
@@ -231,8 +234,8 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('startSubStoreBackendServer', () => ipcErrorWrapper(startSubStoreBackendServer)())
   ipcMain.handle('stopSubStoreBackendServer', () => ipcErrorWrapper(stopSubStoreBackendServer)())
   ipcMain.handle('downloadSubStore', () => ipcErrorWrapper(downloadSubStore)())
-  ipcMain.handle('subStorePort', () => ensureBackendPort())
-  ipcMain.handle('subStoreFrontendPort', () => ensureFrontendPort())
+  ipcMain.handle('subStorePort', () => ipcErrorWrapper(ensureBackendPort)())
+  ipcMain.handle('subStoreFrontendPort', () => ipcErrorWrapper(ensureFrontendPort)())
   ipcMain.handle('subStoreSubs', () => ipcErrorWrapper(subStoreSubs)())
   ipcMain.handle('subStoreCollections', () => ipcErrorWrapper(subStoreCollections)())
   ipcMain.handle('getGistUrl', ipcErrorWrapper(getGistUrl))

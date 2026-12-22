@@ -2,14 +2,18 @@ import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input } from '@heroui/react'
-import { listWebdavBackups, webdavBackup } from '@renderer/utils/ipc'
+import {
+  listWebdavBackups,
+  patchAppConfig as patchAppConfigIpc,
+  webdavBackup
+} from '@renderer/utils/ipc'
 import WebdavRestoreModal from './webdav-restore-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useTranslation } from 'react-i18next'
 
 const WebdavConfig: React.FC = () => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const { webdavUrl, webdavUsername, webdavPassword, webdavDir = 'mihomo-party' } = appConfig || {}
   const [backuping, setBackuping] = useState(false)
   const [restoring, setRestoring] = useState(false)
@@ -21,6 +25,8 @@ const WebdavConfig: React.FC = () => {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const latestWebdavRef = useRef(webdav)
   latestWebdavRef.current = webdav
+  const patchAppConfigRef = useRef(patchAppConfig)
+  patchAppConfigRef.current = patchAppConfig
 
   useEffect(() => {
     if (appConfig && !dirtyRef.current) {
@@ -35,7 +41,11 @@ const WebdavConfig: React.FC = () => {
 
   useEffect(() => {
     return (): void => {
-      if (timerRef.current) clearTimeout(timerRef.current)
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+        void patchAppConfigRef.current(latestWebdavRef.current)
+      }
     }
   }, [])
 
@@ -46,7 +56,7 @@ const WebdavConfig: React.FC = () => {
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => {
       timerRef.current = null
-      void patchAppConfig(latestWebdavRef.current)
+      void patchAppConfigRef.current(latestWebdavRef.current)
     }, 500)
   }
 
@@ -54,7 +64,11 @@ const WebdavConfig: React.FC = () => {
     if (timerRef.current) {
       clearTimeout(timerRef.current)
       timerRef.current = null
-      await patchAppConfig(latestWebdavRef.current)
+      try {
+        await patchAppConfigIpc(latestWebdavRef.current)
+      } finally {
+        await mutateAppConfig()
+      }
     }
   }
 

@@ -91,7 +91,12 @@ const backupDepsStub = `
   export const clearProfileUpdaters = () => { s().events.push('clear-updaters') }
   export const initProfileUpdater = async () => { s().events.push('init-updaters') }
   export const stopCore = async () => { s().events.push('stop-core') }
-  export const suspendCoreForRestore = async () => { s().events.push('suspend-core') }
+  export const beginRestoreSuspend = async () => {
+    s().events.push('begin-suspend')
+    if (s().failSuspend) throw new Error('suspend failed')
+  }
+  export const endRestoreSuspend = () => { s().events.push('end-suspend') }
+  export const isCoreClosing = () => Boolean(s().coreClosing)
   export const startOrResumeCore = async () => { s().events.push('resume-core') }
   export const restartCore = async (opts) => { await opts?.beforeRestart?.() }
   export const quitWithoutCore = async () => {}
@@ -99,6 +104,8 @@ const backupDepsStub = `
   export const startSSIDCheck = async () => { s().events.push('start-ssid') }
   export const stopSubStoreBackendServer = async () => { s().events.push('stop-substore-be') }
   export const stopSubStoreFrontendServer = async () => { s().events.push('stop-substore-fe') }
+  export const startSubStoreBackendServer = async () => { s().events.push('start-substore-be') }
+  export const startSubStoreFrontendServer = async () => { s().events.push('start-substore-fe') }
   export const applyCoreConfigPatch = async (patch) => await s().applyCoreConfigPatch(patch)
   export const getDefaultDevice = async () => 'en0'
   export const toggleSysProxy = async () => true
@@ -112,6 +119,7 @@ const webdavStub = `
 const electronStub = `
   const s = () => globalThis.servicesTestState
   export const app = { relaunch: () => {}, quit: () => {} }
+  export const dialog = { showErrorBox: (_title, msg) => s().events.push('dialog:' + msg) }
   export const ipcMain = { emit: (ev) => s().events.push('ipc:' + ev) }
   export const net = { isOnline: () => true }
   export class Notification { show() {} }
@@ -192,6 +200,7 @@ const hooks = registerHooks({
     ) {
       if (specifier === '../utils/dirs')
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(dirsStub) }
+      if (specifier === '../utils/memory-policy') return next('../utils/memory-policy.ts', context)
       if (specifier === '../config')
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(configStub) }
       if (
@@ -291,7 +300,7 @@ test('webdavRestore quiesces services, locks & invalidates caches, rejects zip t
   state.events.length = 0
   state.webdavClient.getFileContents = async () => evilBuf
   await assert.rejects(backup.webdavRestore('evil.zip'), /Unsafe backup entry path/)
-  assert.equal(state.events.includes('suspend-core'), false)
+  assert.equal(state.events.includes('begin-suspend'), false)
   assert.equal(existsSync(join(dir, '..', 'escaped.txt')), false)
 
   // 2. Valid restore quiesces background services, suspends core, extracts under all 4 config locks, and resets caches.
@@ -323,14 +332,38 @@ test('webdavRestore quiesces services, locks & invalidates caches, rejects zip t
   // Restore must finish resetting caches before queued backup runs.
   const resetIdx = state.events.indexOf('reset-app')
   const putIdx = state.events.indexOf('backup-put')
+  const lockProfileIdx = state.events.indexOf('lock-profile')
+  const lockControledIdx = state.events.indexOf('lock-controled')
+  const lockOverrideIdx = state.events.indexOf('lock-override')
+  const lockAppIdx = state.events.indexOf('lock-app')
   assert.ok(state.events.includes('clear-updaters'))
   assert.ok(state.events.includes('stop-ssid'))
-  assert.ok(state.events.includes('suspend-core'))
-  assert.ok(state.events.includes('lock-app'))
-  assert.ok(state.events.includes('lock-profile'))
+  assert.ok(state.events.includes('begin-suspend'))
+  assert.ok(
+    lockProfileIdx !== -1 &&
+      lockProfileIdx < lockControledIdx &&
+      lockControledIdx < lockOverrideIdx &&
+      lockOverrideIdx < lockAppIdx,
+    `Expected P→C→O→A lock order, got: ${state.events.join(',')}`
+  )
   assert.ok(state.events.includes('stop-substore-be'))
   assert.ok(state.events.includes('stop-substore-fe'))
   assert.ok(resetIdx !== -1 && putIdx > resetIdx)
+
+  // 3. Failure during beginRestoreSuspend recovers core, updaters, SSID, and Sub-Store.
+  state.events.length = 0
+  state.failSuspend = true
+  state.coreClosing = false
+  state.webdavClient.getFileContents = async () => goodZip.toBuffer()
+  await assert.rejects(backup.webdavRestore('good.zip'), /suspend failed/)
+  state.failSuspend = false
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(state.events.includes('end-suspend'), false)
+  assert.ok(state.events.includes('resume-core'))
+  assert.ok(state.events.includes('init-updaters'))
+  assert.ok(state.events.includes('start-ssid'))
+  assert.ok(state.events.includes('start-substore-fe'))
+  assert.ok(state.events.includes('start-substore-be'))
 })
 
 test('ssid.ts retries after failure, reacts to pauseSSID edits, preserves manual mode changes, and aborts on stop', async (t) => {
@@ -395,9 +428,33 @@ test('ssid.ts retries after failure, reacts to pauseSSID edits, preserves manual
   release.resolve()
   await pending
   assert.equal(attempts, 3)
+
+  // stopSSIDCheck() followed immediately by startSSIDCheck() must still invalidate old-epoch in-flight check.
+  const oldEntered = Promise.withResolvers()
+  const oldRelease = Promise.withResolvers()
+  let callIdx = 0
+  state.ssidStdout = (cb) => {
+    callIdx++
+    if (callIdx === 1) {
+      oldEntered.resolve()
+      oldRelease.promise.then(() => cb(null, { stdout: 'OtherWiFi\n' }))
+    } else {
+      cb(null, { stdout: 'HomeWiFi\n' })
+    }
+  }
+  state.controled.mode = 'rule'
+  const firstStart = ssid.startSSIDCheck()
+  await oldEntered.promise
+  ssid.stopSSIDCheck()
+  // Restart immediately with a new epoch while old getCurrentSSID() is still pending.
+  const secondStart = ssid.startSSIDCheck()
+  oldRelease.resolve()
+  await Promise.all([firstStart, secondStart])
+  assert.equal(attempts, 3)
+  assert.equal(state.controled.mode, 'rule')
 })
 
-test('shortcut.ts preserves old shortcut on failed register, handles duplicate confirm, and avoids leaking old keys on rapid updates', async () => {
+test('shortcut.ts preserves old shortcut on failed register, handles duplicate confirm, avoids leaking old keys, and enforces cross-action ownership', async () => {
   const registered = new Map()
   const conflictKey = 'Ctrl+Conflict'
   state.shortcuts = {
@@ -432,6 +489,19 @@ test('shortcut.ts preserves old shortcut on failed register, handles duplicate c
   assert.equal(ok2, true)
   assert.equal(ok3, true)
   assert.deepEqual([...registered.keys()], ['Ctrl+3'])
+
+  // Cross-action conflict: action B cannot steal action A's live Ctrl+3 shortcut.
+  assert.equal(await shortcut.registerShortcut('', 'Ctrl+3', 'ruleModeShortcut'), false)
+  assert.equal(registered.has('Ctrl+3'), true)
+
+  // Action A clears Ctrl+3, action B claims Ctrl+3, then A uses stale oldShortcut='Ctrl+3' on clear & rebind.
+  assert.equal(await shortcut.registerShortcut('Ctrl+3', '', 'showWindowShortcut'), true)
+  assert.equal(await shortcut.registerShortcut('', 'Ctrl+3', 'ruleModeShortcut'), true)
+  assert.equal(await shortcut.registerShortcut('Ctrl+3', '', 'showWindowShortcut'), true)
+  assert.equal(registered.has('Ctrl+3'), true)
+  assert.equal(await shortcut.registerShortcut('Ctrl+3', 'Ctrl+4', 'showWindowShortcut'), true)
+  assert.equal(registered.has('Ctrl+3'), true)
+  assert.equal(registered.has('Ctrl+4'), true)
 })
 
 test('gistApi.ts serializes getGistUrl and coalesces concurrent uploadRuntimeConfig without duplicate Gists', async () => {

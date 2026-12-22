@@ -216,8 +216,8 @@ export const buildContextMenu = async (): Promise<Menu> => {
               )
             }
           })
-        } catch {
-          // ignore
+        } catch (error) {
+          dialog.showErrorBox(t('mihomo.error.coreStartFailed'), String(error))
         } finally {
           mainWindow?.webContents.send('controledMihomoConfigUpdated')
           floatingWindow?.webContents.send('controledMihomoConfigUpdated')

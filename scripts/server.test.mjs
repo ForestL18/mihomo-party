@@ -324,3 +324,34 @@ test('stopPacServer closes open HTTP keep-alive connections without stalling', a
   assert.equal(server.pacPort, 0)
   assert.ok(elapsed < 1000, `stopPacServer stalled for ${elapsed}ms with keep-alive socket`)
 })
+
+test('offline 5s retry timer does not re-enable proxy if appConfig.sysProxy.enable flipped false', async (t) => {
+  const sysproxy = await import('../src/main/sys/sysproxy.ts')
+  const state = proxyFixture(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '127.0.0.1' } }
+  t.after(() => {
+    sysproxy.pauseSysProxyRetry(false)
+    delete globalThis.serverAppConfig
+    delete globalThis.serverPatchAppConfig
+  })
+  globalThis.serverPatchAppConfig = async (patch) => {
+    if (patch.sysProxy) {
+      globalThis.serverAppConfig.sysProxy = {
+        ...globalThis.serverAppConfig.sysProxy,
+        ...patch.sysProxy
+      }
+    }
+  }
+
+  state.online = false
+  await triggerSysProxy(true)
+  // Simulate persisted state turning false before the 5s retry timer fires (without clearing timer directly).
+  globalThis.serverAppConfig.sysProxy.enable = false
+  state.online = true
+  t.mock.timers.tick(6000)
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(state.calls, [])
+  assert.equal(server.pacPort, 0)
+})

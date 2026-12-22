@@ -76,7 +76,7 @@ export const ProfileConfigProvider: React.FC<{ children: ReactNode }> = ({ child
     } catch (e) {
       alert(e)
     } finally {
-      mutateProfileConfig()
+      await mutateProfileConfig()
       window.electron.ipcRenderer.send('updateTrayMenu')
     }
   }

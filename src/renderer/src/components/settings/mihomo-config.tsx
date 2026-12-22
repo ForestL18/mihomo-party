@@ -3,7 +3,12 @@ import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input, Select, SelectItem, Switch } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { getGistUrl, patchControledAndRestart, restartCore } from '@renderer/utils/ipc'
+import {
+  getGistUrl,
+  patchAppConfig as patchAppConfigIpc,
+  patchControledAndRestart,
+  restartCore
+} from '@renderer/utils/ipc'
 import { MdDeleteForever } from 'react-icons/md'
 import { BiCopy } from 'react-icons/bi'
 import { platform } from '@renderer/utils/init'
@@ -11,7 +16,7 @@ import { useTranslation } from 'react-i18next'
 
 const MihomoConfig: React.FC = () => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const {
     diffWorkDir = false,
     controlDns = true,
@@ -45,19 +50,19 @@ const MihomoConfig: React.FC = () => {
   const uaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const urlPendingRef = useRef<string | undefined>(undefined)
   const uaPendingRef = useRef<string | undefined>(undefined)
-  const urlSavingRef = useRef(false)
-  const uaSavingRef = useRef(false)
+  const urlInFlightRef = useRef(0)
+  const uaInFlightRef = useRef(0)
   const patchAppConfigRef = useRef(patchAppConfig)
   patchAppConfigRef.current = patchAppConfig
 
   useEffect(() => {
-    if (!urlTimerRef.current && !urlSavingRef.current && delayTestUrl !== undefined) {
+    if (!urlTimerRef.current && urlInFlightRef.current === 0 && delayTestUrl !== undefined) {
       setUrl(delayTestUrl)
     }
   }, [delayTestUrl])
 
   useEffect(() => {
-    if (!uaTimerRef.current && !uaSavingRef.current && userAgent !== undefined) {
+    if (!uaTimerRef.current && uaInFlightRef.current === 0 && userAgent !== undefined) {
       setUa(userAgent)
     }
   }, [userAgent])
@@ -91,9 +96,9 @@ const MihomoConfig: React.FC = () => {
       const pending = urlPendingRef.current
       urlPendingRef.current = undefined
       if (pending === undefined) return
-      urlSavingRef.current = true
+      urlInFlightRef.current++
       void patchAppConfigRef.current({ delayTestUrl: pending }).finally(() => {
-        urlSavingRef.current = false
+        urlInFlightRef.current--
       })
     }, 500)
   }
@@ -106,9 +111,9 @@ const MihomoConfig: React.FC = () => {
       const pending = uaPendingRef.current
       uaPendingRef.current = undefined
       if (pending === undefined) return
-      uaSavingRef.current = true
+      uaInFlightRef.current++
       void patchAppConfigRef.current({ userAgent: pending }).finally(() => {
-        uaSavingRef.current = false
+        uaInFlightRef.current--
       })
     }, 500)
   }
@@ -194,9 +199,11 @@ const MihomoConfig: React.FC = () => {
             size="sm"
             variant="light"
             onPress={async () => {
+              let patched = false
               try {
                 if (tokenInput !== githubToken) {
-                  await patchAppConfig({ githubToken: tokenInput })
+                  await patchAppConfigIpc({ githubToken: tokenInput })
+                  patched = true
                 }
                 const url = await getGistUrl()
                 if (url !== '') {
@@ -204,6 +211,8 @@ const MihomoConfig: React.FC = () => {
                 }
               } catch (e) {
                 alert(e)
+              } finally {
+                if (patched) await mutateAppConfig()
               }
             }}
           >
@@ -253,12 +262,14 @@ const MihomoConfig: React.FC = () => {
             disallowEmptySelection={true}
             onSelectionChange={async (v) => {
               try {
-                await patchAppConfig({
+                await patchAppConfigIpc({
                   mihomoCpuPriority: v.currentKey as Priority
                 })
                 await restartCore()
               } catch (e) {
                 alert(e)
+              } finally {
+                await mutateAppConfig()
               }
             }}
           >
@@ -281,10 +292,12 @@ const MihomoConfig: React.FC = () => {
           isSelected={diffWorkDir}
           onValueChange={async (v) => {
             try {
-              await patchAppConfig({ diffWorkDir: v })
+              await patchAppConfigIpc({ diffWorkDir: v })
               await restartCore()
             } catch (e) {
               alert(e)
+            } finally {
+              await mutateAppConfig()
             }
           }}
         />
@@ -295,10 +308,12 @@ const MihomoConfig: React.FC = () => {
           isSelected={controlDns}
           onValueChange={async (v) => {
             try {
-              await patchAppConfig({ controlDns: v })
+              await patchAppConfigIpc({ controlDns: v })
               await patchControledAndRestart({})
             } catch (e) {
               alert(e)
+            } finally {
+              await mutateAppConfig()
             }
           }}
         />
@@ -309,10 +324,12 @@ const MihomoConfig: React.FC = () => {
           isSelected={controlSniff}
           onValueChange={async (v) => {
             try {
-              await patchAppConfig({ controlSniff: v })
+              await patchAppConfigIpc({ controlSniff: v })
               await patchControledAndRestart({})
             } catch (e) {
               alert(e)
+            } finally {
+              await mutateAppConfig()
             }
           }}
         />

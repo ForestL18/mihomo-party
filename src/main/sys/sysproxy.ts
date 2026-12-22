@@ -156,7 +156,7 @@ async function applySysProxy(enable: boolean): Promise<void> {
     triggerSysProxyTimer = setTimeout(() => {
       triggerSysProxyTimer = null
       if (sysProxyRetryPaused) return
-      void triggerSysProxy(enable).catch(() => {})
+      void refreshSysProxyIfEnabled().catch(() => {})
     }, 5000)
   }
 }

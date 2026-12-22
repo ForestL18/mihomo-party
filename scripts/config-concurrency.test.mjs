@@ -403,3 +403,48 @@ test('withRuntimePublish rebuilds, re-validates, and passes effective StagedProf
     ['ProxyB']
   )
 })
+
+test('patchControledMihomoConfig with skipGenerate=false does not AB-BA deadlock with generateProfile on cold cache', async () => {
+  await controled.resetControledMihomoConfigCache()
+  // Interleave cold-cache generateProfile (acquires G then reads C) with patchControledMihomoConfig
+  // (must release C before acquiring G). If C->G overlaps G->C, this hangs forever.
+  const work = Promise.all([
+    controled.patchControledMihomoConfig({ 'log-level': 'warning' }),
+    factory.generateProfile(),
+    controled.patchControledMihomoConfig({ 'mixed-port': 8888 }),
+    factory.generateProfile()
+  ])
+  await Promise.race([
+    work,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('AB-BA deadlock between C and G detected')), 3000)
+    )
+  ])
+  const saved = yaml.parse(await readFile(join(dir, 'mihomo.yaml'), 'utf8'))
+  assert.equal(saved['log-level'], 'warning')
+  assert.equal(saved['mixed-port'], 8888)
+})
+
+test('canonical config lock order C→O→A runs cleanly alongside concurrent patches and generateProfile', async () => {
+  await controled.resetControledMihomoConfigCache()
+  await appConfig.resetAppConfigCache()
+  await override.resetOverrideConfigCache()
+  const work = Promise.all([
+    controled.withControledMihomoConfigLock(() =>
+      override.withOverrideConfigLock(() =>
+        appConfig.withAppConfigLock(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        })
+      )
+    ),
+    controled.patchControledMihomoConfig({ 'log-level': 'info' }),
+    appConfig.patchAppConfig({ autoSetDNS: true }),
+    factory.generateProfile()
+  ])
+  await Promise.race([
+    work,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Lock-order deadlock')), 3000))
+  ])
+  assert.equal((await controled.getControledMihomoConfig())['log-level'], 'info')
+  assert.equal((await appConfig.getAppConfig()).autoSetDNS, true)
+})

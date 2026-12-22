@@ -25,9 +25,20 @@ import {
   themesDir
 } from '../utils/dirs'
 import { clearProfileUpdaters, initProfileUpdater } from '../core/profileUpdater'
-import { startOrResumeCore, suspendCoreForRestore } from '../core/manager'
+import {
+  beginRestoreSuspend,
+  endRestoreSuspend,
+  isCoreClosing,
+  startOrResumeCore
+} from '../core/manager'
 import { startSSIDCheck, stopSSIDCheck } from '../sys/ssid'
-import { stopSubStoreBackendServer, stopSubStoreFrontendServer } from './server'
+import {
+  startSubStoreBackendServer,
+  startSubStoreFrontendServer,
+  stopSubStoreBackendServer,
+  stopSubStoreFrontendServer
+} from './server'
+import { canDeferSubStore } from '../utils/memory-policy'
 
 let backupPending = Promise.resolve()
 
@@ -52,9 +63,9 @@ async function flushAllConfigs(): Promise<void> {
 }
 
 function withAllConfigLocks<T>(action: () => Promise<T>): Promise<T> {
-  // Canonical lock order: app -> controled -> override -> profile.
-  return withAppConfigLock(() =>
-    withControledMihomoConfigLock(() => withOverrideConfigLock(() => withProfileConfigLock(action)))
+  // Canonical global lock order: profile -> controled -> override -> app.
+  return withProfileConfigLock(() =>
+    withControledMihomoConfigLock(() => withOverrideConfigLock(() => withAppConfigLock(action)))
   )
 }
 
@@ -129,22 +140,32 @@ export function webdavRestore(filename: string): Promise<void> {
     assertSafeZipEntries(zip, dataDir())
 
     // Quiesce background writers, Sub-Store worker, and core before overwriting dataDir.
-    // Use suspendCoreForRestore() instead of stopCore() so a failed extraction can recover.
-    clearProfileUpdaters()
-    stopSSIDCheck()
-    await Promise.allSettled([stopSubStoreBackendServer(), stopSubStoreFrontendServer()])
-    await suspendCoreForRestore()
-
+    // Use beginRestoreSuspend() instead of stopCore() so a failed restore can recover.
+    let restoreSuspended = false
     try {
+      clearProfileUpdaters()
+      stopSSIDCheck()
+      await Promise.allSettled([stopSubStoreBackendServer(), stopSubStoreFrontendServer()])
+      await beginRestoreSuspend()
+      restoreSuspended = true
+
       // Hold all 4 config write queues across extraction + cache reset so no
       // concurrent IPC/shortcut write can overwrite freshly restored files.
       await withAllConfigLocks(async () => {
         zip.extractAllTo(dataDir(), true)
       })
     } catch (error) {
-      await startOrResumeCore().catch(() => {})
-      void initProfileUpdater(true).catch(() => {})
-      void startSSIDCheck().catch(() => {})
+      if (restoreSuspended) endRestoreSuspend()
+      if (!isCoreClosing()) {
+        await startOrResumeCore().catch(() => {})
+        void initProfileUpdater(true).catch(() => {})
+        void startSSIDCheck().catch(() => {})
+        const latestAppConfig = await getAppConfig().catch(() => ({}) as Partial<IAppConfig>)
+        if (!canDeferSubStore(latestAppConfig)) {
+          void startSubStoreFrontendServer().catch(() => {})
+          void startSubStoreBackendServer().catch(() => {})
+        }
+      }
       throw error
     }
   })

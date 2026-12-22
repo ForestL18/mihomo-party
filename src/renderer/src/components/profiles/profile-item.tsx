@@ -208,11 +208,15 @@ const ProfileItem: React.FC<Props> = (props) => {
                       size="sm"
                       variant="light"
                       color="default"
-                      disabled={updating}
+                      isDisabled={updating}
                       onPress={async () => {
+                        if (updating) return
                         setUpdating(true)
-                        await addProfileItem(info)
-                        setUpdating(false)
+                        try {
+                          await addProfileItem(info)
+                        } finally {
+                          setUpdating(false)
+                        }
                       }}
                     >
                       <IoMdRefresh

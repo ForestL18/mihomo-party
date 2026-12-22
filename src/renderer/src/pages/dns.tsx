@@ -5,14 +5,14 @@ import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { patchControledAndRestart } from '@renderer/utils/ipc'
+import { patchAppConfig as patchAppConfigIpc, patchControledAndRestart } from '@renderer/utils/ipc'
 import React, { Key, ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 const DNS: React.FC = () => {
   const { t } = useTranslation()
   const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, mutateAppConfig } = useAppConfig()
   const { nameserverPolicy, useNameserverPolicy } = appConfig || {}
   const { dns, hosts } = controledMihomoConfig || {}
   const {
@@ -150,14 +150,13 @@ const DNS: React.FC = () => {
     const savedVersion = editVersionRef.current
     setSaving(true)
     try {
-      await patchAppConfig({
+      await patchAppConfigIpc({
         nameserverPolicy: Object.fromEntries(
           values.nameserverPolicy.map(({ domain, value }) => [domain, value])
         ),
         useNameserverPolicy: values.useNameserverPolicy
       })
       await patchControledAndRestart(patch)
-      await mutateControledMihomoConfig()
       if (editVersionRef.current === savedVersion) {
         dirtyRef.current = false
         setChanged(false)
@@ -165,6 +164,7 @@ const DNS: React.FC = () => {
     } catch (e) {
       alert(e)
     } finally {
+      await Promise.all([mutateAppConfig(), mutateControledMihomoConfig()])
       setSaving(false)
     }
   }

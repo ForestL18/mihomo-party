@@ -5,7 +5,11 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import PacEditorModal from '@renderer/components/sysproxy/pac-editor-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { platform } from '@renderer/utils/init'
-import { openUWPTool, setSysProxyEnabled } from '@renderer/utils/ipc'
+import {
+  openUWPTool,
+  patchAppConfig as patchAppConfigIpc,
+  setSysProxyEnabled
+} from '@renderer/utils/ipc'
 import { Key, useState } from 'react'
 import React from 'react'
 import { MdDeleteForever } from 'react-icons/md'
@@ -57,7 +61,7 @@ const Sysproxy: React.FC = () => {
           ]
 
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
+  const { appConfig, mutateAppConfig } = useAppConfig()
   const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
   const [changed, setChanged] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -113,7 +117,7 @@ const Sysproxy: React.FC = () => {
     const savedVersion = editVersionRef.current
     setSaving(true)
     try {
-      await patchAppConfig({
+      await patchAppConfigIpc({
         sysProxy: {
           enable: sysProxy.enable,
           host: values.host,
@@ -123,7 +127,6 @@ const Sysproxy: React.FC = () => {
         }
       })
       await setSysProxyEnabled(true)
-      await mutateAppConfig()
       if (editVersionRef.current === savedVersion) {
         dirtyRef.current = false
         setChanged(false)
@@ -131,6 +134,7 @@ const Sysproxy: React.FC = () => {
     } catch (e) {
       alert(e)
     } finally {
+      await mutateAppConfig()
       setSaving(false)
     }
   }

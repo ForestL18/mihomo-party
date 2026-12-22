@@ -69,7 +69,8 @@ const services = `
   export const discardStagedProfile=async()=>{ state().discarded++ }
   export const withRuntimePublish=async(staged, op)=>{
     state().published++
-    return await op(staged)
+    const effective = state().onPublish ? await state().onPublish(staged) : staged
+    return await op(effective)
   }
   export const restoreRuntimeConfig=async()=>{}
   export const getAppConfig=async()=>state().config
@@ -926,17 +927,148 @@ test('quitWithoutCore honors shouldAbort when user reopens mainWindow before han
   assert.equal(manager.hasRunningCore(), true)
 })
 
-test('suspendCoreForRestore stops core without permanently setting closing so recovery restart works', async (t) => {
-  await fixture(t)
+test('beginRestoreSuspend stops core and blocks restart/upgrade/quitWithoutCore until endRestoreSuspend', async (t) => {
+  const state = await fixture(t)
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
   await manager.startOrResumeCore()
   assert.equal(manager.hasRunningCore(), true)
 
-  await manager.suspendCoreForRestore()
+  // Queue an upgrade whose download finishes after beginRestoreSuspend() begins.
+  const prepareEntered = Promise.withResolvers()
+  const releasePrepare = Promise.withResolvers()
+  state.prepareUpgrade = async (opts) => {
+    prepareEntered.resolve()
+    await releasePrepare.promise
+    return {
+      core: opts.core,
+      version: 'v1.19.35',
+      tempDir: state.dir + '/up',
+      binaryPath: state.dir + '/up/mihomo'
+    }
+  }
+  const upgradePromise = manager.upgradeCore()
+  await prepareEntered.promise
+
+  await manager.beginRestoreSuspend()
+  t.after(() => manager.endRestoreSuspend())
   assert.equal(manager.hasRunningCore(), false)
 
-  // Recovery after a failed restore must still be able to start the core again.
+  // Finished download queued onto exclusive() must abort instead of restarting core.
+  releasePrepare.resolve()
+  await assert.rejects(upgradePromise, /restoring backup/i)
+  assert.equal(manager.hasRunningCore(), false)
+  assert.equal(state.events.includes('install'), false)
+
+  // restartCore and quitWithoutCore must stay blocked during restore.
+  await assert.rejects(manager.restartCore({ throwOnError: true }), /restoring backup/i)
+  await manager.quitWithoutCore()
+  assert.equal(state.quits, 0)
+  assert.equal(manager.hasRunningCore(), false)
+
+  // After endRestoreSuspend(), recovery restart succeeds cleanly.
+  manager.endRestoreSuspend()
   await manager.startOrResumeCore()
   assert.equal(manager.hasRunningCore(), true)
+})
+
+test('quitWithoutCore paused at flushProfileConfig does not call app.exit if concurrent stopCore fails', async (t) => {
+  const state = await fixture(t)
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
+  await manager.startOrResumeCore()
+
+  const flushEntered = Promise.withResolvers()
+  const releaseFlush = Promise.withResolvers()
+  state.flush = async (name) => {
+    if (name === 'profile') {
+      flushEntered.resolve()
+      await releaseFlush.promise
+    }
+  }
+
+  const quitPromise = manager.quitWithoutCore()
+  await flushEntered.promise
+
+  state.onKill = () => {
+    throw new Error('stop refused')
+  }
+  await assert.rejects(manager.stopCore(), /stop refused/)
+  state.onKill = undefined
+
+  releaseFlush.resolve()
+  await quitPromise
+  assert.equal(state.quits, 0)
+  assert.equal(state.monitorStopped, true)
+})
+
+test('beginRestoreSuspend rejects after quitWithoutCore commits handingOff', async (t) => {
+  const state = await fixture(t)
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
+  await manager.startOrResumeCore()
+
+  const flushEntered = Promise.withResolvers()
+  const releaseFlush = Promise.withResolvers()
+  state.flush = async (name) => {
+    if (name === 'profile') {
+      flushEntered.resolve()
+      await releaseFlush.promise
+    }
+  }
+
+  const quitPromise = manager.quitWithoutCore()
+  await flushEntered.promise
+  await assert.rejects(manager.beginRestoreSuspend(), /shutting down/i)
+  releaseFlush.resolve()
+  await quitPromise
+  assert.equal(state.quits, 1)
+})
+
+test('quitWithoutCore recovers managed core when shouldAbort flips true during flushProfileConfig', async (t) => {
+  const state = await fixture(t)
+  state.config.sysProxy = { mode: 'manual', enable: false }
+  state.config.nativeLightMode = false
+  await manager.startOrResumeCore()
+  const initialChildren = state.children.length
+
+  let aborted = false
+  state.flush = async (name) => {
+    if (name === 'profile') aborted = true
+  }
+
+  await manager.quitWithoutCore({ shouldAbort: () => aborted })
+  assert.equal(state.quits, 0)
+  assert.equal(state.monitorStopped, true)
+  assert.equal(manager.hasRunningCore(), true)
+  assert.ok(state.children.length > initialChildren)
+})
+
+test('macOS startCore calls recoverDNS if withRuntimePublish drift disables TUN', async (t) => {
+  const state = await fixture(t)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+
+  state.config.autoSetDNS = true
+  state.controled = { tun: { enable: true } }
+  const commands = []
+  state.exec = (cmd, cb) => {
+    commands.push(cmd)
+    if (cmd.includes('route -n')) return cb(null, { stdout: 'interface: en0\n' })
+    if (cmd.includes('-listnetworkserviceorder'))
+      return cb(null, { stdout: '(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n' })
+    if (cmd.includes('-getdnsservers')) return cb(null, { stdout: '8.8.4.4\n' })
+    cb(null, { stdout: '' })
+  }
+  state.onPublish = (staged) => ({ ...staged, tun: { enable: false } })
+
+  await manager.startOrResumeCore()
+  assert.equal(
+    commands.some((cmd) => cmd.includes('-setdnsservers') && cmd.includes('8.8.4.4')),
+    true
+  )
+  assert.equal(state.config.originDNS, undefined)
 })
 
 test('stopCore still recovers macOS DNS when originDNS was persisted from a prior session', async (t) => {

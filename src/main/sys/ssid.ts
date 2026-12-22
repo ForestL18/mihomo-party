@@ -34,21 +34,25 @@ let lastSSID: string | undefined
 let lastPauseSSIDKey: string | undefined
 let checkingSSID = false
 let ssidTimer: NodeJS.Timeout | undefined
-let ssidStopped = false
+let ssidActive = false
+let ssidEpoch = 0
 
 export async function checkSSID(): Promise<void> {
-  if (checkingSSID || ssidStopped) return
+  if (checkingSSID || !ssidActive) return
+  const epoch = ssidEpoch
   checkingSSID = true
   try {
     const { pauseSSID = [] } = await getAppConfig()
+    if (!ssidActive || epoch !== ssidEpoch) return
     if (pauseSSID.length === 0) {
       lastPauseSSIDKey = undefined
       return
     }
     const modeBefore = (await getControledMihomoConfig()).mode
     const currentSSID = await getCurrentSSID()
-    if (ssidStopped) return
+    if (!ssidActive || epoch !== ssidEpoch) return
     const { pauseSSID: latestPauseSSID = [] } = await getAppConfig()
+    if (!ssidActive || epoch !== ssidEpoch) return
     if (latestPauseSSID.length === 0) {
       lastPauseSSIDKey = undefined
       return
@@ -58,6 +62,7 @@ export async function checkSSID(): Promise<void> {
     // If the user manually changed outbound mode while getCurrentSSID() was in flight,
     // do not clobber their manual choice on this tick.
     const modeAfter = (await getControledMihomoConfig()).mode
+    if (!ssidActive || epoch !== ssidEpoch) return
     if (modeAfter !== modeBefore) {
       lastSSID = currentSSID
       lastPauseSSIDKey = pauseKey
@@ -65,6 +70,7 @@ export async function checkSSID(): Promise<void> {
     }
     const targetMode = currentSSID && latestPauseSSID.includes(currentSSID) ? 'direct' : 'rule'
     await applyCoreConfigPatch({ mode: targetMode })
+    if (!ssidActive || epoch !== ssidEpoch) return
     lastSSID = currentSSID
     lastPauseSSIDKey = pauseKey
     mainWindow?.webContents.send('controledMihomoConfigUpdated')
@@ -78,19 +84,22 @@ export async function checkSSID(): Promise<void> {
 }
 
 export async function startSSIDCheck(): Promise<void> {
-  ssidStopped = false
+  const epoch = ++ssidEpoch
+  ssidActive = true
   if (ssidTimer) {
     clearInterval(ssidTimer)
     ssidTimer = undefined
   }
   await checkSSID()
-  if (!ssidStopped) {
+  if (ssidActive && epoch === ssidEpoch) {
+    if (ssidTimer) clearInterval(ssidTimer)
     ssidTimer = setInterval(checkSSID, 30000)
   }
 }
 
 export function stopSSIDCheck(): void {
-  ssidStopped = true
+  ssidActive = false
+  ssidEpoch++
   lastSSID = undefined
   lastPauseSSIDKey = undefined
   if (ssidTimer) {

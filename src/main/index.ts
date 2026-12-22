@@ -70,6 +70,7 @@ function elevateWithPowerShell(): void {
   })
 }
 
+let exitingForElevation = false
 if (process.platform === 'win32' && !is.dev && !process.argv.includes('noadmin')) {
   try {
     createElevateTask()
@@ -125,14 +126,15 @@ if (process.platform === 'win32' && !is.dev && !process.argv.includes('noadmin')
         `请右键点击应用程序图标，选择"以管理员身份运行"\n${createErrorStr}\n${eStr}`
       )
     } finally {
-      app.exit()
+      exitingForElevation = true
+      app.exit(0)
     }
   }
 }
 
-const gotTheLock = app.requestSingleInstanceLock()
+const gotTheLock = !exitingForElevation && app.requestSingleInstanceLock()
 
-if (!gotTheLock) {
+if (!gotTheLock && !exitingForElevation) {
   // Exit immediately without emitting before-quit/will-quit or running init(),
   // otherwise a second instance (e.g. clash:// deep link or desktop icon click)
   // would race init() and disable the primary instance's OS system proxy.

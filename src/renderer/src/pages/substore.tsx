@@ -29,6 +29,7 @@ const SubStore: React.FC = () => {
   const [backendPort, setBackendPort] = useState<number | undefined>()
   const [frontendPort, setFrontendPort] = useState<number | undefined>()
   const [isUpdating, setIsUpdating] = useState(() => Boolean(activeSubStoreUpdate))
+  const [iframeKey, setIframeKey] = useState(0)
 
   const loadPorts = useCallback(async (isCancelled?: () => boolean): Promise<void> => {
     const [bPort, fPort] = await Promise.all([subStorePort(), subStoreFrontendPort()])
@@ -43,13 +44,18 @@ const SubStore: React.FC = () => {
       if (cancelled) return
       setIsUpdating(updating)
       if (finished) {
-        setFrontendPort(0)
-        void loadPorts(() => cancelled).catch((error) => alert(error))
+        setIframeKey((k) => k + 1)
+        void loadPorts(() => cancelled).catch((error) => {
+          if (!cancelled) alert(error)
+        })
       }
     }
     updateListeners.add(onUpdate)
+    setIsUpdating(Boolean(activeSubStoreUpdate))
     if (!activeSubStoreUpdate) {
-      void loadPorts(() => cancelled).catch((error) => alert(error))
+      void loadPorts(() => cancelled).catch((error) => {
+        if (!cancelled) alert(error)
+      })
     }
     return (): void => {
       cancelled = true
@@ -57,8 +63,6 @@ const SubStore: React.FC = () => {
     }
   }, [useCustomSubStore, loadPorts])
 
-  if (!isUpdating && !useCustomSubStore && !backendPort) return null
-  if (!isUpdating && !frontendPort) return null
   return (
     <>
       <BasePage
@@ -121,6 +125,7 @@ const SubStore: React.FC = () => {
       >
         {!isUpdating && !!frontendPort && (useCustomSubStore || !!backendPort) && (
           <iframe
+            key={iframeKey}
             className="w-full h-full"
             allow="clipboard-write; clipboard-read"
             src={`http://127.0.0.1:${frontendPort}?api=${useCustomSubStore ? customSubStoreUrl : `http://127.0.0.1:${backendPort}`}`}

@@ -3,6 +3,7 @@ import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { Button, Input, Switch } from '@heroui/react'
 import {
+  patchAppConfig as patchAppConfigIpc,
   startSubStoreFrontendServer,
   startSubStoreBackendServer,
   stopSubStoreFrontendServer,
@@ -14,7 +15,7 @@ import { useTranslation } from 'react-i18next'
 
 const SubStoreConfig: React.FC = () => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
   const {
     useSubStore = true,
     useCustomSubStore = false,
@@ -29,15 +30,28 @@ const SubStoreConfig: React.FC = () => {
   const [customSubStoreUrlValue, setCustomSubStoreUrlValue] = useState(customSubStoreUrl)
   const customUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const customUrlPendingRef = useRef<string | undefined>(undefined)
-  const customUrlSavingRef = useRef(false)
+  const customUrlInFlightRef = useRef(0)
   const patchAppConfigRef = useRef(patchAppConfig)
   patchAppConfigRef.current = patchAppConfig
   const subStoreToggleQueueRef = useRef(Promise.resolve())
 
+  const enqueueSubStoreAction = (action: () => Promise<void>): void => {
+    const task = subStoreToggleQueueRef.current.then(async () => {
+      try {
+        await action()
+      } catch (e) {
+        alert(e)
+      } finally {
+        await mutateAppConfig()
+      }
+    })
+    subStoreToggleQueueRef.current = task.catch(() => {})
+  }
+
   useEffect(() => {
     if (
       !customUrlTimerRef.current &&
-      !customUrlSavingRef.current &&
+      customUrlInFlightRef.current === 0 &&
       customSubStoreUrl !== undefined
     ) {
       setCustomSubStoreUrlValue(customSubStoreUrl)
@@ -63,9 +77,9 @@ const SubStoreConfig: React.FC = () => {
       const pending = customUrlPendingRef.current
       customUrlPendingRef.current = undefined
       if (pending === undefined) return
-      customUrlSavingRef.current = true
+      customUrlInFlightRef.current++
       void patchAppConfigRef.current({ customSubStoreUrl: pending }).finally(() => {
-        customUrlSavingRef.current = false
+        customUrlInFlightRef.current--
       })
     }, 500)
   }
@@ -83,21 +97,16 @@ const SubStoreConfig: React.FC = () => {
           size="sm"
           isSelected={useSubStore}
           onValueChange={(v) => {
-            const task = subStoreToggleQueueRef.current.then(async () => {
-              try {
-                await patchAppConfig({ useSubStore: v })
-                if (v) {
-                  await startSubStoreFrontendServer()
-                  await startSubStoreBackendServer()
-                } else {
-                  await stopSubStoreFrontendServer()
-                  await stopSubStoreBackendServer()
-                }
-              } catch (e) {
-                alert(e)
+            enqueueSubStoreAction(async () => {
+              await patchAppConfigIpc({ useSubStore: v })
+              if (v) {
+                await startSubStoreFrontendServer()
+                await startSubStoreBackendServer()
+              } else {
+                await stopSubStoreFrontendServer()
+                await stopSubStoreBackendServer()
               }
             })
-            subStoreToggleQueueRef.current = task.catch(() => {})
           }}
         />
       </SettingItem>
@@ -115,18 +124,12 @@ const SubStoreConfig: React.FC = () => {
             <Switch
               size="sm"
               isSelected={subStoreHost === '0.0.0.0'}
-              onValueChange={async (v) => {
-                try {
-                  if (v) {
-                    await patchAppConfig({ subStoreHost: '0.0.0.0' })
-                  } else {
-                    await patchAppConfig({ subStoreHost: '127.0.0.1' })
-                  }
+              onValueChange={(v) => {
+                enqueueSubStoreAction(async () => {
+                  await patchAppConfigIpc({ subStoreHost: v ? '0.0.0.0' : '127.0.0.1' })
                   await startSubStoreFrontendServer()
                   await startSubStoreBackendServer()
-                } catch (e) {
-                  alert(e)
-                }
+                })
               }}
             />
           </SettingItem>
@@ -134,17 +137,15 @@ const SubStoreConfig: React.FC = () => {
             <Switch
               size="sm"
               isSelected={useCustomSubStore}
-              onValueChange={async (v) => {
-                try {
-                  await patchAppConfig({ useCustomSubStore: v })
+              onValueChange={(v) => {
+                enqueueSubStoreAction(async () => {
+                  await patchAppConfigIpc({ useCustomSubStore: v })
                   if (v) {
                     await stopSubStoreBackendServer()
                   } else {
                     await startSubStoreBackendServer()
                   }
-                } catch (e) {
-                  alert(e)
-                }
+                })
               }}
             />
           </SettingItem>
@@ -167,13 +168,11 @@ const SubStoreConfig: React.FC = () => {
                 <Switch
                   size="sm"
                   isSelected={useProxyInSubStore}
-                  onValueChange={async (v) => {
-                    try {
-                      await patchAppConfig({ useProxyInSubStore: v })
+                  onValueChange={(v) => {
+                    enqueueSubStoreAction(async () => {
+                      await patchAppConfigIpc({ useProxyInSubStore: v })
                       await startSubStoreBackendServer()
-                    } catch (e) {
-                      alert(e)
-                    }
+                    })
                   }}
                 />
               </SettingItem>
@@ -189,10 +188,16 @@ const SubStoreConfig: React.FC = () => {
                           !subStoreBackendSyncCronValue ||
                           isValidCron(subStoreBackendSyncCronValue)
                         ) {
-                          await patchAppConfig({
-                            subStoreBackendSyncCron: subStoreBackendSyncCronValue
-                          })
-                          new Notification(t('common.notification.restartRequired'))
+                          try {
+                            await patchAppConfigIpc({
+                              subStoreBackendSyncCron: subStoreBackendSyncCronValue
+                            })
+                            new Notification(t('common.notification.restartRequired'))
+                          } catch (e) {
+                            alert(e)
+                          } finally {
+                            await mutateAppConfig()
+                          }
                         } else {
                           alert(t('common.error.invalidCron'))
                         }
@@ -223,10 +228,16 @@ const SubStoreConfig: React.FC = () => {
                           !subStoreBackendDownloadCronValue ||
                           isValidCron(subStoreBackendDownloadCronValue)
                         ) {
-                          await patchAppConfig({
-                            subStoreBackendDownloadCron: subStoreBackendDownloadCronValue
-                          })
-                          new Notification(t('common.notification.restartRequired'))
+                          try {
+                            await patchAppConfigIpc({
+                              subStoreBackendDownloadCron: subStoreBackendDownloadCronValue
+                            })
+                            new Notification(t('common.notification.restartRequired'))
+                          } catch (e) {
+                            alert(e)
+                          } finally {
+                            await mutateAppConfig()
+                          }
                         } else {
                           alert(t('common.error.invalidCron'))
                         }
@@ -257,10 +268,16 @@ const SubStoreConfig: React.FC = () => {
                           !subStoreBackendUploadCronValue ||
                           isValidCron(subStoreBackendUploadCronValue)
                         ) {
-                          await patchAppConfig({
-                            subStoreBackendUploadCron: subStoreBackendUploadCronValue
-                          })
-                          new Notification(t('common.notification.restartRequired'))
+                          try {
+                            await patchAppConfigIpc({
+                              subStoreBackendUploadCron: subStoreBackendUploadCronValue
+                            })
+                            new Notification(t('common.notification.restartRequired'))
+                          } catch (e) {
+                            alert(e)
+                          } finally {
+                            await mutateAppConfig()
+                          }
                         } else {
                           alert(t('common.error.invalidCron'))
                         }
