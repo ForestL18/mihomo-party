@@ -8,7 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { saveProcessRecord, stopRecordedProcess } from '../src/main/utils/process-record.ts'
+import {
+  saveProcessRecord,
+  stopOrphanedCoreProcess,
+  stopRecordedProcess
+} from '../src/main/utils/process-record.ts'
 
 const allowed = [process.execPath]
 const unrelated = fileURLToPath(import.meta.url)
@@ -75,4 +79,21 @@ test('absent, exited and damaged records do not prevent recovery', async (t) => 
     await stopRecordedProcess(file, allowed)
     assert.equal(existsSync(file), false)
   }
+})
+
+test('stopOrphanedCoreProcess is a no-op on non-Windows and safely ignores empty endpoints', async () => {
+  if (process.platform !== 'win32') {
+    const count = await stopOrphanedCoreProcess({
+      endpoint: '/tmp/mihomo-party.sock',
+      allowedPaths: allowed
+    })
+    assert.equal(count, 0)
+  }
+  assert.equal(
+    await stopOrphanedCoreProcess({
+      endpoint: '',
+      allowedPaths: allowed
+    }),
+    0
+  )
 })

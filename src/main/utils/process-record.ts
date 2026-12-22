@@ -179,3 +179,112 @@ export async function stopRecordedProcess(file: string, allowedPaths: string[]):
   }
   await rm(file, { force: true })
 }
+
+export interface CoreEndpointMatch {
+  endpoint: string
+  allowedPaths: string[]
+  workDir?: string
+  minStartTimeMs?: number
+  excludePid?: number
+}
+
+const windowsOrphanProcess = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$allowedNames = @(ConvertFrom-Json $env:PARTY_PROCESS_NAMES)
+$allowedPaths = @(ConvertFrom-Json $env:PARTY_PROCESS_PATHS)
+$endpoint = $env:PARTY_CONTROLLER_ENDPOINT
+$workDir = $env:PARTY_WORK_DIR
+$minStart = [int64]$env:PARTY_MIN_START_FILETIME
+$excludePid = [int]$env:PARTY_EXCLUDE_PID
+$isPrivatePipe = $endpoint -match '-[a-fA-F0-9]{32}$'
+$endpointPattern = '(?:^|\\s)"?-ext-ctl-pipe"?\\s+"?' + [Regex]::Escape($endpoint) + '"?(?:\\s|$)'
+$workDirPattern = if ($workDir) { '(?:^|\\s)"?-d"?\\s+"?' + [Regex]::Escape($workDir) + '"?(?:\\s|$)' } else { '' }
+$stopped = 0
+$candidates = @(Get-CimInstance Win32_Process -Filter "Name='mihomo.exe' OR Name='mihomo-alpha.exe'" | Select-Object ProcessId,ExecutablePath,CommandLine)
+foreach ($c in $candidates) {
+  $cid = [int]$c.ProcessId
+  if ($cid -le 1 -or $cid -eq $excludePid -or $cid -eq $PID) { continue }
+  $cmd = $c.CommandLine
+  if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
+  if ($cmd -notmatch $endpointPattern) { continue }
+  if (-not $isPrivatePipe -and $workDirPattern -and ($cmd -notmatch $workDirPattern)) { continue }
+  try {
+    $p = [Diagnostics.Process]::GetProcessById($cid)
+  } catch [ArgumentException] { continue }
+  try {
+    if ($allowedNames -notcontains $p.ProcessName) { continue }
+    $null = $p.Handle
+    if ($p.HasExited) { continue }
+    $exe = $p.MainModule.FileName
+    $start = $p.StartTime.ToFileTimeUtc()
+  } catch {
+    continue
+  }
+  if ([string]::IsNullOrWhiteSpace($exe)) { continue }
+  $matchedPath = $false
+  foreach ($ap in $allowedPaths) {
+    if ([string]::Equals($exe, $ap, [StringComparison]::OrdinalIgnoreCase)) {
+      $matchedPath = $true
+      break
+    }
+  }
+  if (-not $matchedPath) { continue }
+  if ($minStart -gt 0 -and $start -lt $minStart) { continue }
+  try {
+    $p.Kill()
+  } catch {
+    try { if ($p.HasExited) { $stopped++; continue } } catch { $stopped++; continue }
+    throw
+  }
+  if (!$p.WaitForExit(4000)) { throw 'Orphan core process did not exit' }
+  $stopped++
+}
+@{ stopped = $stopped } | ConvertTo-Json -Compress
+`
+
+// Convert Unix epoch milliseconds to Windows FILETIME (100ns ticks since 1601-01-01 UTC).
+function toWindowsFileTime(epochMs: number): string {
+  const epochOffset = 11644473600000n
+  const ticks = (BigInt(Math.max(0, Math.floor(epochMs))) + epochOffset) * 10000n
+  return ticks.toString()
+}
+
+// On Windows, mihomo cannot exec() in-place during an external-controller /upgrade;
+// it spawns a replacement process on the same pipe and exits. Terminate only a
+// verified process belonging to this installation and controller endpoint.
+export async function stopOrphanedCoreProcess(match: CoreEndpointMatch): Promise<number> {
+  if (process.platform !== 'win32' || !match.endpoint) return 0
+  const allowed = await Promise.all(
+    match.allowedPaths.map((filePath) => realpath(filePath).catch(() => filePath))
+  )
+  const shell = join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32/WindowsPowerShell/v1.0/powershell.exe'
+  )
+  const minFileTime =
+    match.minStartTimeMs && match.minStartTimeMs > 0
+      ? toWindowsFileTime(match.minStartTimeMs - 2000)
+      : '0'
+  const { stdout } = await run(
+    shell,
+    ['-NoProfile', '-NonInteractive', '-Command', windowsOrphanProcess],
+    {
+      env: {
+        ...process.env,
+        PARTY_PROCESS_NAMES: JSON.stringify(
+          allowed.map((exe) => basename(exe).replace(/\.exe$/i, ''))
+        ),
+        PARTY_PROCESS_PATHS: JSON.stringify(allowed),
+        PARTY_CONTROLLER_ENDPOINT: match.endpoint,
+        PARTY_WORK_DIR: match.workDir ?? '',
+        PARTY_MIN_START_FILETIME: minFileTime,
+        PARTY_EXCLUDE_PID: String(match.excludePid ?? 0)
+      },
+      windowsHide: true,
+      timeout: 7000
+    }
+  )
+  const parsed = stdout.trim() ? (JSON.parse(stdout) as { stopped?: number }) : undefined
+  return parsed?.stopped ?? 0
+}

@@ -14,7 +14,11 @@ import {
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { pipeToLog } from '../utils/log-stream'
-import { saveProcessRecord, stopRecordedProcess } from '../utils/process-record'
+import {
+  saveProcessRecord,
+  stopOrphanedCoreProcess,
+  stopRecordedProcess
+} from '../utils/process-record'
 import {
   assertControllerFree,
   ControllerBusyError,
@@ -24,7 +28,7 @@ import {
 } from './readiness'
 import { memoryEnvironment, needsBackgroundServices } from '../utils/memory-policy'
 import { ChildProcess, exec, execFile, spawn } from 'child_process'
-import { dataDir, logPath, mihomoCorePath, mihomoTestDir } from '../utils/dirs'
+import { dataDir, logPath, mihomoCoreDir, mihomoCorePath, mihomoTestDir } from '../utils/dirs'
 import {
   discardStagedProfile,
   generateProfile,
@@ -53,6 +57,7 @@ import {
 import { app, dialog, ipcMain, net } from 'electron'
 import { getAxios, mihomoVersion, patchMihomoConfig, setStreamCore } from './mihomoApi'
 import { flushSysProxy } from '../sys/sysproxy'
+import chokidar from 'chokidar'
 import { rm, writeFile } from 'fs/promises'
 import { promisify } from 'util'
 import { mainWindow } from '..'
@@ -68,6 +73,12 @@ const defaultEndpoint =
 export let mihomoIpcPath = defaultEndpoint
 const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix'
 
+interface CoreLaunchContext {
+  endpoint: string
+  workDir?: string
+  startedAt: number
+}
+
 let setPublicDNSTimer: NodeJS.Timeout | null = null
 let recoverDNSTimer: NodeJS.Timeout | null = null
 let dnsIntent: 'public' | 'recover' | null = null
@@ -82,6 +93,9 @@ let pendingStops = 0
 let ownershipChecked = false
 let activeUpgrade: Promise<void> | undefined
 let upgradeAbort: AbortController | undefined
+let coreGeneration = 0
+let externalUpgradeSeen = false
+let lastCoreContext: CoreLaunchContext | undefined
 let pending = Promise.resolve()
 const stoppingChildren = new WeakSet<ChildProcess>()
 
@@ -103,6 +117,48 @@ function log(message: string): void {
   void writeFile(logPath(), `[Manager]: ${message}\n`, { flag: 'a' }).catch(() => {})
 }
 
+// Compatibility with external dashboards calling mihomo's POST /upgrade directly.
+// Party's own upgradeCore() never creates meta-update; when an external client
+// triggers self-upgrade, intercept before or recover after mihomo's self-restart.
+const isMetaUpdateDir = (changedPath?: string): boolean =>
+  !changedPath || path.basename(changedPath) === 'meta-update'
+
+chokidar
+  .watch(path.join(mihomoCoreDir(), 'meta-update'), { ignoreInitial: true })
+  .on('addDir', (changedPath) => {
+    if (!isMetaUpdateDir(changedPath)) return
+    if (!activeUpgrade && ownershipChecked && hasRunningCore()) {
+      externalUpgradeSeen = true
+    }
+  })
+  .on('unlinkDir', (changedPath) => {
+    if (!isMetaUpdateDir(changedPath)) return
+    if (!ownershipChecked || closing || handingOff) return
+    externalUpgradeSeen = true
+    if (activeUpgrade) return
+    const generation = coreGeneration
+    const targetChild = child
+    const targetOwner = owner
+    if (!targetChild && !targetOwner) return
+    void exclusive(async () => {
+      if (
+        closing ||
+        handingOff ||
+        !ownershipChecked ||
+        activeUpgrade ||
+        coreGeneration !== generation ||
+        child !== targetChild ||
+        owner !== targetOwner
+      )
+        return
+      // Stop the old core (and any Windows self-restarted orphan) before staging/starting.
+      await stopCurrent(true)
+      await startCore()
+    }).catch((error) => {
+      if (!closing && !handingOff) report(error)
+    })
+  })
+
 export function hasRunningCore(): boolean {
   return child ? running(child) : !!owner && !exited(owner.pid)
 }
@@ -115,7 +171,7 @@ function selectEndpoint(id?: string): void {
 function recoverIfCurrent(isCurrent: () => boolean): void {
   void exclusive(async () => {
     if (!isCurrent() || closing || handingOff) return
-    await stopCurrent()
+    await stopCurrent(true)
     await startCore()
   }).catch((error) => {
     if (!closing) report(error)
@@ -138,6 +194,8 @@ export function startOrResumeCore(): Promise<boolean> {
       return false
     }
     owner = recovered
+    coreGeneration++
+    lastCoreContext = { endpoint: mihomoIpcPath, startedAt: Date.now() }
     setStreamCore(logLevel ?? 'info')
     let checking = false
     watchdog = setInterval(() => {
@@ -190,16 +248,39 @@ async function startCore(detached = false): Promise<void> {
     checkNotClosing()
     const pidFile = path.join(dataDir(), 'core.pid')
     await stopRecordedProcess(pidFile, [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')])
-    try {
-      const endpoints =
-        mihomoIpcPath !== defaultEndpoint ? [defaultEndpoint, mihomoIpcPath] : [defaultEndpoint]
+    const endpoints =
+      mihomoIpcPath !== defaultEndpoint ? [defaultEndpoint, mihomoIpcPath] : [defaultEndpoint]
+    const checkEndpointsFree = async (): Promise<void> => {
       for (const endpoint of endpoints) {
         await assertControllerFree(endpoint)
       }
+    }
+    try {
+      await checkEndpointsFree()
     } catch (error) {
-      if (error instanceof ControllerBusyError)
+      if (error instanceof ControllerBusyError && lastCoreContext) {
+        const stopped = await stopOrphanedCoreProcess({
+          endpoint: lastCoreContext.endpoint,
+          allowedPaths: [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')],
+          workDir: lastCoreContext.workDir,
+          minStartTimeMs: lastCoreContext.startedAt
+        }).catch(() => 0)
+        if (stopped > 0) {
+          try {
+            await checkEndpointsFree()
+          } catch (retryError) {
+            if (retryError instanceof ControllerBusyError)
+              throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
+            throw retryError
+          }
+        } else {
+          throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
+        }
+      } else if (error instanceof ControllerBusyError) {
         throw new Error(i18next.t('mihomo.error.externalControllerListenError'))
-      throw error
+      } else {
+        throw error
+      }
     }
     if (staged.tun?.enable && autoSetDNS) {
       try {
@@ -242,6 +323,11 @@ async function startCore(detached = false): Promise<void> {
           // Shutdown can arrive during any of the asynchronous checks above.
           // No await between this check and spawn. Undo a reservation on cancellation.
           checkNotClosing()
+          lastCoreContext = {
+            endpoint: mihomoIpcPath,
+            workDir: staged.workDir,
+            startedAt: Date.now()
+          }
           proc = spawn(corePath, ['-d', staged.workDir, ctlParam, mihomoIpcPath], {
             detached: detached || independent,
             windowsHide: true,
@@ -286,9 +372,11 @@ async function startCore(detached = false): Promise<void> {
         }
       })
       if (detached) {
+        coreGeneration++
         return
       }
       if (!running(proc)) throw new Error('Mihomo exited during startup')
+      coreGeneration++
       proc.once('exit', (code, signal) => {
         log(`Core closed, code: ${code}, signal: ${signal}`)
         if (stoppingChildren.has(proc)) return
@@ -297,6 +385,7 @@ async function startCore(detached = false): Promise<void> {
       setStreamCore(staged.logLevel ?? 'info')
       mainWindow?.webContents.send('groupsUpdated')
       mainWindow?.webContents.send('rulesUpdated')
+      mainWindow?.webContents.send('coreUpdated')
       void uploadRuntimeConfig().catch(() => {})
     } catch (error) {
       const incomplete = reserved && !owner
@@ -317,8 +406,9 @@ async function startCore(detached = false): Promise<void> {
   }
 }
 
-async function stopCurrent(): Promise<void> {
+async function stopCurrent(reclaimOrphans = false): Promise<void> {
   clearDNSTimers()
+  const previousPid = child?.pid ?? owner?.pid
   // A committed Helper would relaunch Party on core exit. Disarm it first.
   if (owner) await releaseLightTray(owner)
   // Keep the handle, watchdog and recovery record until the stop is confirmed.
@@ -352,7 +442,19 @@ async function stopCurrent(): Promise<void> {
   owner = undefined
   clearInterval(watchdog)
   watchdog = undefined
+  coreGeneration++
   setStreamCore(null)
+  const shouldCheckOrphan = (reclaimOrphans || externalUpgradeSeen) && !!lastCoreContext
+  externalUpgradeSeen = false
+  if (shouldCheckOrphan && lastCoreContext) {
+    await stopOrphanedCoreProcess({
+      endpoint: lastCoreContext.endpoint,
+      allowedPaths: [mihomoCorePath('mihomo'), mihomoCorePath('mihomo-alpha')],
+      workDir: lastCoreContext.workDir,
+      minStartTimeMs: lastCoreContext.startedAt,
+      excludePid: previousPid
+    }).catch((error) => log(`Cannot stop orphaned core: ${error}`))
+  }
   if (tracked) await forgetCore().catch((error) => log(`Cannot remove stale session: ${error}`))
   if (detachedRecord) {
     await rm(detachedRecord, { force: true })
@@ -372,7 +474,7 @@ export async function stopCore(): Promise<void> {
   closing = true
   upgradeAbort?.abort(new Error('Core is shutting down'))
   try {
-    await exclusive(stopCurrent)
+    await exclusive(() => stopCurrent())
   } catch (error) {
     if (pendingStops === 1) closing = false
     throw error

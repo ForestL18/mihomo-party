@@ -38,6 +38,11 @@ const services = `
   export const recordIndependentCore=async(pid,controllerId)=>({pid,controllerId,stamp:'a'.repeat(16)})
   export const saveProcessRecord=async()=>{}
   export const stopRecordedProcess=async()=>{}
+  export const stopOrphanedCoreProcess=async(match)=>{
+    state().orphanChecks.push(match)
+    state().events.push('stop-orphan')
+    return state().stopOrphan ? await state().stopOrphan(match) : 0
+  }
   export const dataDir=()=>state().dir
   export const logPath=()=>dataDir()+'/test.log'
   export const mihomoCoreDir=()=>'.', mihomoCorePath=dataDir, mihomoTestDir=dataDir,
@@ -114,8 +119,19 @@ const services = `
   }
   export const uploadRuntimeConfig=async()=>{},startMonitor=async()=>state().monitor?.()
   export const stopMonitor=async()=>state().monitorStopped=true
-  export const mainWindow=null
-  export default {t:key=>key}
+  export const mainWindow={webContents:{send:(ch)=>state().ipcSent.push(ch)}}
+  export default {
+    t:key=>key,
+    watch:()=>{
+      const api = {
+        on:(event, handler)=>{
+          globalThis.managerWatchers?.[event]?.push(handler)
+          return api
+        }
+      }
+      return api
+    }
+  }
 `
 const childProcess = `
   import {EventEmitter} from 'node:events'
@@ -147,7 +163,11 @@ const childProcess = `
 `
 const readiness = `
   export * from '${new URL('../src/main/core/readiness.ts', import.meta.url)}'
-  export const assertControllerFree=async()=>{}
+  import { ControllerBusyError } from '${new URL('../src/main/core/readiness.ts', import.meta.url)}'
+  export const assertControllerFree=async(endpoint)=>{
+    const fn = globalThis.managerFixture?.assertFree
+    if(fn) return await fn(endpoint, ControllerBusyError)
+  }
 `
 const hooks = registerHooks({
   resolve(specifier, ctx, next) {
@@ -158,7 +178,8 @@ const hooks = registerHooks({
     if (specifier === 'child_process') source = childProcess
     else if (specifier === 'os') source = 'export default {setPriority(){},constants:{priority:{}}}'
     else if (specifier === './readiness') source = readiness
-    else if (specifier.startsWith('.') || specifier === 'electron') source = services
+    else if (specifier.startsWith('.') || ['electron', 'chokidar'].includes(specifier))
+      source = services
     else return next(specifier, ctx)
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) }
   }
@@ -168,6 +189,7 @@ let manager
 let instance = 0
 
 async function fixture(t) {
+  globalThis.managerWatchers = { addDir: [], unlinkDir: [] }
   // A successful shutdown is terminal. Each test represents a new Electron process.
   manager = await import('../src/main/core/manager.ts?' + ++instance)
   const dir = await mkdtemp(join(tmpdir(), 'party-manager-'))
@@ -181,6 +203,9 @@ async function fixture(t) {
     rollbacks: [],
     cleanedBackups: [],
     cleanedStaged: [],
+    orphanChecks: [],
+    ipcSent: [],
+    watchers: globalThis.managerWatchers,
     events: [],
     tray: 0,
     quits: 0,
@@ -200,6 +225,7 @@ async function fixture(t) {
     await manager.stopCore().catch(() => {})
     await rm(dir, { recursive: true, force: true, maxRetries: 5 })
     delete globalThis.managerFixture
+    delete globalThis.managerWatchers
   })
   return s
 }
@@ -628,4 +654,162 @@ test('macOS offline DNS timers cancel each other across stop and restart', async
     commands.some((cmd) => cmd.includes('223.5.5.5')),
     false
   )
+})
+
+test('external /upgrade via meta-update restarts once, reclaims orphans, refreshes UI, and ignores duplicate or early events', async (t) => {
+  const state = await fixture(t)
+  // Early events before ownershipChecked must be ignored.
+  state.watchers.addDir[0]()
+  state.watchers.unlinkDir[0]()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(state.children.length, 0)
+  assert.deepEqual(state.dialogs, [])
+
+  await manager.startOrResumeCore()
+  const firstEndpoint = manager.mihomoIpcPath
+  state.events.length = 0
+  state.orphanChecks.length = 0
+  state.ipcSent.length = 0
+
+  // External dashboard triggers POST /upgrade: meta-update created then removed (fired twice).
+  state.watchers.addDir[0]()
+  state.watchers.unlinkDir[0]()
+  state.watchers.unlinkDir[0]()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+
+  assert.equal(state.children.length, 2)
+  assert.equal(state.children[0].exitCode, 0)
+  assert.equal(state.children[1].exitCode, null)
+  assert.equal(state.orphanChecks.length, 1)
+  assert.equal(state.orphanChecks[0].endpoint, firstEndpoint)
+  assert.equal(state.ipcSent.includes('coreUpdated'), true)
+  assert.deepEqual(state.dialogs, [])
+})
+
+test('external /upgrade where orphan exit beats chokidar recovers once and ignores late unlinkDir', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  const first = state.children[0]
+  const firstEndpoint = manager.mihomoIpcPath
+  state.orphanChecks.length = 0
+
+  // Windows mihomo spawns replacement orphan and exits before chokidar delivers unlinkDir.
+  let orphanAlive = true
+  state.stopOrphan = async (match) => {
+    assert.equal(match.endpoint, firstEndpoint)
+    if (!orphanAlive) return 0
+    orphanAlive = false
+    return 1
+  }
+  state.assertFree = async (endpoint, ControllerBusyError) => {
+    if (orphanAlive && endpoint === firstEndpoint) throw new ControllerBusyError('busy')
+  }
+
+  first.exitCode = 0
+  first.emit('exit', 0, null)
+  // Late unlinkDir for the same upgrade arrives right after exit queued recovery.
+  state.watchers.unlinkDir[0]()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+
+  assert.equal(orphanAlive, false)
+  assert.equal(state.children.length, 2)
+  assert.equal(state.children[1].exitCode, null)
+  assert.deepEqual(state.dialogs, [])
+})
+
+test('startCore reclaims an orphan on ControllerBusyError only after owning a core, never on cold startup', async (t) => {
+  const state = await fixture(t)
+  // Cold startup with a busy foreign controller must fail closed without calling stopOrphanedCoreProcess.
+  state.assertFree = async (_endpoint, ControllerBusyError) => {
+    throw new ControllerBusyError('foreign controller')
+  }
+  await assert.rejects(manager.startOrResumeCore(), /externalControllerListenError/)
+  assert.equal(state.orphanChecks.length, 0)
+
+  // Once Party owns a core, a subsequent restart that hits a self-restarted orphan cleans it up and succeeds.
+  let busyOnce = false
+  state.assertFree = async (endpoint, ControllerBusyError) => {
+    if (busyOnce && endpoint === manager.mihomoIpcPath) throw new ControllerBusyError('orphan')
+  }
+  state.stopOrphan = async () => {
+    busyOnce = false
+    return 1
+  }
+  await manager.startOrResumeCore()
+  busyOnce = true
+  await manager.restartCore({ throwOnError: true })
+  assert.equal(busyOnce, false)
+  assert.equal(state.orphanChecks.length, 1)
+  assert.equal(state.children.length, 2)
+})
+
+test('external /upgrade overlapping Party upgradeCore cleans orphans before binary install without competing restart', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  state.orphanChecks.length = 0
+
+  const entered = Promise.withResolvers()
+  const releaseDownload = Promise.withResolvers()
+  state.prepareUpgrade = async (opts) => {
+    entered.resolve()
+    await releaseDownload.promise
+    return {
+      core: opts.core,
+      version: 'v1.19.35',
+      tempDir: state.dir + '/up',
+      binaryPath: state.dir + '/up/mihomo'
+    }
+  }
+
+  const upgrading = manager.upgradeCore()
+  await entered.promise
+  // External dashboard triggers /upgrade while Party is downloading.
+  state.watchers.addDir[0]()
+  state.watchers.unlinkDir[0]()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  // No competing restart was triggered while activeUpgrade is running.
+  assert.equal(state.children.length, 1)
+
+  releaseDownload.resolve()
+  await upgrading
+  assert.deepEqual(state.events, [
+    'kill',
+    'stop-orphan',
+    'install',
+    'spawn',
+    'cleanup-backup',
+    'cleanup-staged'
+  ])
+  assert.equal(state.orphanChecks.length, 1)
+  assert.equal(state.children.length, 2)
+})
+
+test('stopCore cleans up external-upgrade orphans and blocks late unlinkDir', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.orphanChecks.length = 0
+  state.watchers.addDir[0]()
+  await manager.stopCore()
+  state.watchers.unlinkDir[0]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(state.orphanChecks.length, 1)
+  assert.equal(state.children.length, 1)
+  assert(!manager.hasRunningCore())
+})
+
+test('external /upgrade on a resumed native-light core stops attached core, cleans orphans, and starts a managed replacement', async (t) => {
+  const state = await fixture(t)
+  state.resume = { pid: 4321, stamp: 'b'.repeat(16), controllerId: 'e'.repeat(32) }
+  await manager.startOrResumeCore()
+  const resumedEndpoint = manager.mihomoIpcPath
+  state.orphanChecks.length = 0
+
+  state.watchers.unlinkDir[0]()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(state.stopped, 1)
+  assert.equal(state.orphanChecks.length, 1)
+  assert.equal(state.orphanChecks[0].endpoint, resumedEndpoint)
+  assert.equal(state.children.length, 1)
+  assert.equal(state.children[0].exitCode, null)
 })
