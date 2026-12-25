@@ -233,8 +233,8 @@ async function shutdown(): Promise<boolean> {
     // Leave the running controller, proxy and owner intact for a retry.
     pauseSysProxyRetry(false)
     clearQuitAction()
-    quitting = undefined
     dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
+    quitting = undefined
     void initProfileUpdater(true).catch(() => {})
     void startSSIDCheck().catch(() => {})
     return false

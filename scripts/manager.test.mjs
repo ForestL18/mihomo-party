@@ -541,6 +541,29 @@ test('upgradeCore rolls back upgraded binary if retry startCore after TunPermiss
   assert.equal(state.events.includes('rollback'), true)
 })
 
+test('upgradeCore rolls back immediately without retrying on TunPermissionError on win32', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+
+  const state = await fixture(t)
+  state.controled.tun = { enable: true }
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  let firstAttempt = true
+  state.waitForController = async (_proc, _probe, _timeout, { TunPermissionError }) => {
+    if (firstAttempt) {
+      firstAttempt = false
+      throw new TunPermissionError('tun denied')
+    }
+  }
+
+  await assert.rejects(manager.upgradeCore(), /tun\.error\.tunPermissionDenied/)
+  assert.equal(state.rollbacks.length, 1)
+  assert.equal(state.cleanedBackups.length, 0)
+  assert.equal(state.events.includes('rollback'), true)
+})
+
 test('applyCoreConfigPatch serializes hot patches in FIFO order and behind restartCore', async (t) => {
   const state = await fixture(t)
   await manager.startOrResumeCore()

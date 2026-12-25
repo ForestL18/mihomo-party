@@ -42,21 +42,35 @@ const MihomoConfig: React.FC = () => {
   const tokenInFlightRef = useRef(0)
   const [restarting, setRestarting] = useState(false)
   const restartingCountRef = useRef(0)
+  const patchAppField = async (
+    inFlightRef: React.MutableRefObject<number>,
+    patch: Partial<IAppConfig>
+  ): Promise<void> => {
+    inFlightRef.current++
+    try {
+      await patchAppConfigIpc(patch)
+    } catch (e) {
+      alert(e)
+    } finally {
+      inFlightRef.current--
+      await mutateAppConfig()
+    }
+  }
   useEffect(() => {
     if (concurrencyInFlightRef.current === 0) {
       setConcurrencyInput(delayTestConcurrency?.toString() ?? '')
     }
-  }, [delayTestConcurrency])
+  }, [appConfig, delayTestConcurrency])
   useEffect(() => {
     if (timeoutInFlightRef.current === 0) {
       setTimeoutInput(delayTestTimeout?.toString() ?? '')
     }
-  }, [delayTestTimeout])
+  }, [appConfig, delayTestTimeout])
   useEffect(() => {
     if (tokenInFlightRef.current === 0) {
       setTokenInput(githubToken)
     }
-  }, [githubToken])
+  }, [appConfig, githubToken])
   const urlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const uaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const urlPendingRef = useRef<string | undefined>(undefined)
@@ -184,18 +198,12 @@ const MihomoConfig: React.FC = () => {
           onValueChange={(v) => {
             setConcurrencyInput(v)
             if (v.trim() === '') {
-              concurrencyInFlightRef.current++
-              void patchAppConfig({ delayTestConcurrency: undefined }).finally(() => {
-                concurrencyInFlightRef.current--
-              })
+              void patchAppField(concurrencyInFlightRef, { delayTestConcurrency: undefined })
               return
             }
             const parsed = parseInt(v, 10)
             if (!Number.isNaN(parsed)) {
-              concurrencyInFlightRef.current++
-              void patchAppConfig({ delayTestConcurrency: parsed }).finally(() => {
-                concurrencyInFlightRef.current--
-              })
+              void patchAppField(concurrencyInFlightRef, { delayTestConcurrency: parsed })
             }
           }}
         />
@@ -210,18 +218,12 @@ const MihomoConfig: React.FC = () => {
           onValueChange={(v) => {
             setTimeoutInput(v)
             if (v.trim() === '') {
-              timeoutInFlightRef.current++
-              void patchAppConfig({ delayTestTimeout: undefined }).finally(() => {
-                timeoutInFlightRef.current--
-              })
+              void patchAppField(timeoutInFlightRef, { delayTestTimeout: undefined })
               return
             }
             const parsed = parseInt(v, 10)
             if (!Number.isNaN(parsed)) {
-              timeoutInFlightRef.current++
-              void patchAppConfig({ delayTestTimeout: parsed }).finally(() => {
-                timeoutInFlightRef.current--
-              })
+              void patchAppField(timeoutInFlightRef, { delayTestTimeout: parsed })
             }
           }}
         />
@@ -265,10 +267,7 @@ const MihomoConfig: React.FC = () => {
           placeholder={t('mihomo.gist.token')}
           onValueChange={(v) => {
             setTokenInput(v)
-            tokenInFlightRef.current++
-            void patchAppConfig({ githubToken: v }).finally(() => {
-              tokenInFlightRef.current--
-            })
+            void patchAppField(tokenInFlightRef, { githubToken: v })
           }}
         />
       </SettingItem>

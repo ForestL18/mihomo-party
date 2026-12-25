@@ -465,11 +465,9 @@ next="$2.rollback.$$"
 trap 'rm -f "$next"' EXIT
 cp -p "$backup" "$next"
 mv -f "$next" "$target"
+rm -f "$backup"
 `
     await runElevatedScript(script, [backup.backupPath, backup.corePath], 30_000)
-    if (!backup.backupNeedsElevation) {
-      await rm(backup.backupPath, { force: true }).catch(() => {})
-    }
     return
   }
   await renameWithRetry(backup.backupPath, backup.corePath)

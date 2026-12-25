@@ -667,7 +667,7 @@ async function upgradeCoreInternal(): Promise<void> {
           tunDisabledByUpgrade = true
         })
       } catch (error) {
-        if (tunDisabledByUpgrade && !closing && !restoring) {
+        if (process.platform !== 'win32' && tunDisabledByUpgrade && !closing && !restoring) {
           try {
             checkNotClosing()
             await startCore()

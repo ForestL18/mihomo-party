@@ -27,7 +27,8 @@ const WebdavConfig: React.FC = () => {
   const mutateAppConfigRef = useRef(mutateAppConfig)
   mutateAppConfigRef.current = mutateAppConfig
   const inFlightCountRef = useRef(0)
-  const inFlightErrorRef = useRef<unknown>(undefined)
+  const patchSeqRef = useRef(0)
+  const lastPatchFailedRef = useRef(false)
   const inFlightPatchRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
@@ -42,13 +43,15 @@ const WebdavConfig: React.FC = () => {
   }, [appConfig])
 
   const runWebdavPatch = (payload: typeof webdav, alertOnError: boolean): Promise<void> => {
+    const seq = ++patchSeqRef.current
     inFlightCountRef.current++
-    inFlightErrorRef.current = undefined
+    lastPatchFailedRef.current = false
     const task = (async (): Promise<void> => {
       try {
         await patchAppConfigIpc(payload)
+        if (seq === patchSeqRef.current) lastPatchFailedRef.current = false
       } catch (e) {
-        inFlightErrorRef.current = e
+        if (seq === patchSeqRef.current) lastPatchFailedRef.current = true
         if (alertOnError) alert(e)
         throw e
       } finally {
@@ -56,7 +59,8 @@ const WebdavConfig: React.FC = () => {
         await mutateAppConfigRef.current()
       }
     })()
-    inFlightPatchRef.current = task.catch(() => {})
+    const prev = inFlightPatchRef.current
+    inFlightPatchRef.current = Promise.allSettled([prev, task]).then(() => {})
     return task
   }
 
@@ -87,8 +91,13 @@ const WebdavConfig: React.FC = () => {
       await runWebdavPatch(latestWebdavRef.current, false)
       return true
     }
+    const inFlightSeq = patchSeqRef.current
+    const wasRunning = inFlightCountRef.current > 0
     await inFlightPatchRef.current
-    return inFlightErrorRef.current === undefined
+    if (!lastPatchFailedRef.current) return true
+    if (wasRunning && patchSeqRef.current === inFlightSeq) return false
+    await runWebdavPatch(latestWebdavRef.current, false)
+    return true
   }
 
   const handleBackup = async (): Promise<void> => {

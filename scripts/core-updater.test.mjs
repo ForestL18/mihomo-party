@@ -242,3 +242,34 @@ test('installCoreBinary and cleanupCoreBackup handle user-writable backupDir wit
   await updater.cleanupCoreBackup(backup)
   assert.equal(existsSync(backup.backupPath), false)
 })
+
+test('rollbackCoreBinary removes backup file inside elevated rollback script', async (t) => {
+  const corePath = join(dir, 'mihomo-elev-target')
+  const backupPath = join(dir, 'mihomo-elev-target.bak')
+  const fakeBinDir = join(dir, 'fake-bin')
+  const fakePkexec = join(fakeBinDir, 'pkexec')
+  await writeFile(corePath, makeShellBinary('v1.19.99'))
+  await writeFile(backupPath, makeShellBinary('v1.19.34'))
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(fakeBinDir, { recursive: true })
+  await writeFile(fakePkexec, '#!/bin/sh\nexec "$@"\n')
+  await chmod(fakePkexec, 0o755)
+
+  const origPath = process.env.PATH
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+  process.env.PATH = `${fakeBinDir}:${origPath}`
+  t.after(() => {
+    process.env.PATH = origPath
+    Object.defineProperty(process, 'platform', origPlatform)
+  })
+
+  await updater.rollbackCoreBinary({
+    corePath,
+    backupPath,
+    usedElevation: true,
+    backupNeedsElevation: true
+  })
+  assert.match(await readFile(corePath, 'utf8'), /v1\.19\.34/)
+  assert.equal(existsSync(backupPath), false)
+})
