@@ -43,6 +43,7 @@ const hooks = registerHooks({
       return next(specifier + '.ts', context)
     if (context.parentURL?.endsWith('/config/profile.ts')) {
       if (specifier === '../core/profileUpdater') return next(specifier + '.ts', context)
+      if (specifier === '../utils/yaml') return next(specifier + '.ts', context)
       if (specifier.startsWith('.') || specifier === 'axios') {
         return {
           url: 'data:text/javascript,' + encodeURIComponent(dependencies),

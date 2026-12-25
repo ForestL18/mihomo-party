@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { controledMihomoConfigPath } from '../utils/dirs'
 import { readFile, rename, rm, writeFile } from 'fs/promises'
-import yaml from 'yaml'
+import { parseMihomoYaml, stringifyMihomoYaml } from '../utils/yaml'
 import { generateProfile } from '../core/factory'
 import { getAppConfig } from './app'
 import { defaultControledMihomoConfig } from '../utils/template'
@@ -33,7 +33,8 @@ async function writeAtomic(file: string, content: string): Promise<void> {
 async function readControledMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
   if (force || !controledMihomoConfig) {
     const data = await readFile(controledMihomoConfigPath(), 'utf-8')
-    controledMihomoConfig = yaml.parse(data, { merge: true }) || defaultControledMihomoConfig
+    controledMihomoConfig =
+      parseMihomoYaml<Partial<IMihomoConfig>>(data) || defaultControledMihomoConfig
   }
   if (typeof controledMihomoConfig !== 'object')
     controledMihomoConfig = defaultControledMihomoConfig
@@ -85,7 +86,7 @@ export async function patchControledMihomoConfig(
     if (process.platform === 'darwin') {
       delete next?.tun?.device
     }
-    await writeAtomic(controledMihomoConfigPath(), yaml.stringify(next))
+    await writeAtomic(controledMihomoConfigPath(), stringifyMihomoYaml(next))
     controledMihomoConfig = next
   })
   if (!options.skipGenerate) {

@@ -7,6 +7,7 @@ import { restartCore } from '../core/manager'
 import { getAppConfig } from './app'
 import axios, { type AxiosResponse } from 'axios'
 import yaml from 'yaml'
+import { parseMihomoYaml, stringifyMihomoYaml } from '../utils/yaml'
 import { defaultProfile } from '../utils/template'
 import { ensureBackendPort } from '../resolve/server'
 import { join } from 'path'
@@ -317,7 +318,7 @@ export async function getProfileStr(id: string | undefined): Promise<string> {
     return await readFile(profilePath(id || 'default'), 'utf-8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return yaml.stringify(defaultProfile)
+      return stringifyMihomoYaml(defaultProfile)
     }
     throw error
   }
@@ -352,8 +353,8 @@ export function setProfileStr(id: string, content: string): Promise<void> {
 
 export async function getProfile(id: string | undefined): Promise<IMihomoConfig> {
   const profile = await getProfileStr(id)
-  let result = yaml.parse(profile, { merge: true, maxAliasCount: 3000 }) || {}
-  if (typeof result !== 'object') result = {}
+  let result = parseMihomoYaml<IMihomoConfig>(profile) || ({} as IMihomoConfig)
+  if (typeof result !== 'object') result = {} as IMihomoConfig
   return result
 }
 

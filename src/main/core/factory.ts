@@ -15,7 +15,7 @@ import {
   overridePath
 } from '../utils/dirs'
 import { randomUUID } from 'node:crypto'
-import yaml from 'yaml'
+import { parseMihomoYaml, serializeProfileForVm, stringifyMihomoYaml } from '../utils/yaml'
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { deepMerge } from '../utils/merge'
 import vm from 'vm'
@@ -85,7 +85,7 @@ export async function stageProfile(): Promise<StagedProfile> {
   const built = await buildProfile()
   const temp = built.target + '.' + randomUUID()
   try {
-    await writeFile(temp, yaml.stringify(built.profile))
+    await writeFile(temp, stringifyMihomoYaml(built.profile))
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {})
     throw error
@@ -114,7 +114,7 @@ export function withRuntimePublish<T>(
         const fresh = await buildProfile()
         const freshTemp = fresh.target + '.' + randomUUID()
         try {
-          await writeFile(freshTemp, yaml.stringify(fresh.profile))
+          await writeFile(freshTemp, stringifyMihomoYaml(fresh.profile))
           if (validate) {
             await validate(freshTemp)
           }
@@ -147,7 +147,7 @@ async function generateProfileInternal(): Promise<void> {
   const { target, profile } = await buildProfile()
   const temp = target + '.' + randomUUID()
   try {
-    await writeFile(temp, yaml.stringify(profile))
+    await writeFile(temp, stringifyMihomoYaml(profile))
     await rename(temp, target)
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {})
@@ -161,10 +161,7 @@ export async function restoreRuntimeConfig(): Promise<void> {
   const { diffWorkDir } = await getAppConfig()
   const target = mihomoWorkConfigPath(diffWorkDir ? current : 'work')
   try {
-    rememberProfile(
-      yaml.parse(await readFile(target, 'utf8'), { merge: true, maxAliasCount: 3000 }),
-      target
-    )
+    rememberProfile(parseMihomoYaml<IMihomoConfig>(await readFile(target, 'utf8')), target)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     await generateProfile()
@@ -230,7 +227,7 @@ async function overrideProfile(
         profile = runOverrideScript(profile, content, item)
         break
       case 'yaml': {
-        let patch = yaml.parse(content, { merge: true, maxAliasCount: 3000 }) || {}
+        let patch = parseMihomoYaml<Partial<IMihomoConfig>>(content) || {}
         if (typeof patch !== 'object') patch = {}
         profile = deepMerge(profile, patch)
         break
@@ -269,7 +266,7 @@ function runOverrideScript(
       })
     }
     vm.createContext(ctx)
-    const code = `${script} main(${JSON.stringify(profile)})`
+    const code = `${script} main(${serializeProfileForVm(profile)})`
     log('info', '开始执行脚本', 'w')
     const newProfile = vm.runInContext(code, ctx)
     if (typeof newProfile !== 'object') {

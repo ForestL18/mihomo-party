@@ -58,6 +58,7 @@ const hooks = registerHooks({
           url: 'data:text/javascript,' + encodeURIComponent(templateStub)
         }
       if (specifier === '../utils/merge') return next('../utils/merge.ts', context)
+      if (specifier === '../utils/yaml') return next('../utils/yaml.ts', context)
       if (specifier === './app') return next('./app.ts', context)
       if (specifier === './controledMihomo') return next('./controledMihomo.ts', context)
       if (specifier === '../core/factory') return next('../core/factory.ts', context)
