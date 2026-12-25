@@ -538,7 +538,24 @@ test('upgradeCore rolls back upgraded binary if retry startCore after TunPermiss
   await assert.rejects(manager.upgradeCore(), /retry failed/)
   assert.equal(state.rollbacks.length, 1)
   assert.equal(state.cleanedBackups.length, 0)
+  assert.equal(state.controled.tun.enable, true)
   assert.equal(state.events.includes('rollback'), true)
+})
+
+test('upgradeCore restarts previous core if installCoreBinary fails after stopping live core', async (t) => {
+  const state = await fixture(t)
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  state.installBinary = async () => {
+    throw new Error('pkexec cancelled')
+  }
+
+  await assert.rejects(manager.upgradeCore(), /pkexec cancelled/)
+  assert.equal(state.rollbacks.length, 0)
+  assert.equal(state.cleanedBackups.length, 0)
+  assert.equal(state.children.length, 2)
+  assert.equal(state.children[1].exitCode, null)
+  assert.deepEqual(state.events, ['kill', 'install', 'spawn', 'cleanup-staged'])
 })
 
 test('upgradeCore rolls back immediately without retrying on TunPermissionError on win32', async (t) => {

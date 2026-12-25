@@ -43,10 +43,12 @@ const ProxyProvider: React.FC = () => {
                 }
               : prev
           )
+        } else {
+          setShowDetails((prev) => (prev.title === name ? { ...prev, title: '', path: '' } : prev))
         }
       } catch {
         if (!cancelled) {
-          setShowDetails((prev) => (prev.title === name ? { ...prev, path: '' } : prev))
+          setShowDetails((prev) => (prev.title === name ? { ...prev, title: '', path: '' } : prev))
         }
       }
     }

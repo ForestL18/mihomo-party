@@ -43,6 +43,7 @@ import {
   installCoreBinary,
   prepareCoreUpgrade,
   rollbackCoreBinary,
+  type CoreBackup,
   type CoreChannel,
   type StagedCoreBinary
 } from './coreUpdater'
@@ -645,15 +646,32 @@ async function upgradeCoreInternal(): Promise<void> {
       const wasRunning = hasRunningCore()
       await stopCurrent()
       checkNotClosing()
-      const backup = await installCoreBinary(
-        readyStaged.binaryPath,
-        corePath,
-        path.join(dataDir(), 'core-backups')
-      )
-      const rollbackAndRestore = async (): Promise<void> => {
+      let backup: CoreBackup
+      try {
+        backup = await installCoreBinary(
+          readyStaged.binaryPath,
+          corePath,
+          path.join(dataDir(), 'core-backups')
+        )
+      } catch (installError) {
+        if (wasRunning && !hasRunningCore() && !closing && !restoring) {
+          await startCore().catch((restoreError) =>
+            log(`Cannot restart previous core after install failure: ${restoreError}`)
+          )
+        }
+        throw installError
+      }
+      const rollbackAndRestore = async (restoreTun = false): Promise<void> => {
         await rollbackCoreBinary(backup).catch((rollbackError) =>
           log(`Cannot restore previous core binary: ${rollbackError}`)
         )
+        if (restoreTun && !closing && !restoring) {
+          await patchControledMihomoConfig({ tun: { enable: true } }).catch((tunError) =>
+            log(`Cannot restore TUN config after upgrade rollback: ${tunError}`)
+          )
+          mainWindow?.webContents.send('controledMihomoConfigUpdated')
+          ipcMain.emit('updateTrayMenu')
+        }
         if (wasRunning && !hasRunningCore() && !closing && !restoring) {
           await startCore().catch((restoreError) =>
             log(`Cannot restart previous core after upgrade rollback: ${restoreError}`)
@@ -672,11 +690,11 @@ async function upgradeCoreInternal(): Promise<void> {
             checkNotClosing()
             await startCore()
           } catch (retryError) {
-            await rollbackAndRestore()
+            await rollbackAndRestore(true)
             throw retryError
           }
         } else {
-          await rollbackAndRestore()
+          await rollbackAndRestore(false)
           throw error
         }
       }

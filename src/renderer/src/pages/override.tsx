@@ -50,17 +50,20 @@ const Override: React.FC = () => {
     })
   )
   const handleImport = async (): Promise<void> => {
-    if (importing) return
+    const trimmed = url.trim()
+    if (importing || !trimmed) return
     setImporting(true)
     try {
-      const urlObj = new URL(url)
+      const urlObj = new URL(trimmed)
       const name = urlObj.pathname.split('/').pop()
       await addOverrideItem({
         name: name ? decodeURIComponent(name) : undefined,
         type: 'remote',
-        url,
+        url: trimmed,
         ext: urlObj.pathname.endsWith('.js') ? 'js' : 'yaml'
       })
+    } catch (e) {
+      alert(e)
     } finally {
       setImporting(false)
     }
@@ -204,7 +207,7 @@ const Override: React.FC = () => {
             size="sm"
             color="primary"
             className="ml-2"
-            isDisabled={url === ''}
+            isDisabled={url.trim() === ''}
             isLoading={importing}
             onPress={handleImport}
           >

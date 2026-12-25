@@ -50,10 +50,12 @@ const ProxyItem: React.FC<Props> = (props) => {
 
   const onDelay = (): void => {
     setLoading(true)
-    onProxyDelay(proxy.name, group.testUrl, proxy['provider-name']).finally(() => {
-      mutateProxies()
-      setLoading(false)
-    })
+    void onProxyDelay(proxy.name, group.testUrl, proxy['provider-name'])
+      .catch(() => {})
+      .finally(() => {
+        mutateProxies()
+        setLoading(false)
+      })
   }
 
   const fixed = group.fixed && group.fixed === proxy.name

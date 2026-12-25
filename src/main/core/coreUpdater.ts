@@ -386,13 +386,15 @@ staged="$1"
 target="$2"
 backup="$3"
 next="$2.new.$$"
-trap 'rm -f "$next"' EXIT
+swapped=0
+trap 'rm -f "$next"; if [ "$swapped" -eq 0 ]; then rm -f "$backup"; fi' EXIT
 cp "$staged" "$next"
 chmod 755 "$next"
 if [ -e "$target" ]; then
   cp -p "$target" "$backup"
 fi
 mv -f "$next" "$target"
+swapped=1
 `
   await runElevatedScript(script, [stagedBinaryPath, corePath, backupPath], 60_000)
 }
