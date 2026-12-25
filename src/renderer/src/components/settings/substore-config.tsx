@@ -34,8 +34,12 @@ const SubStoreConfig: React.FC = () => {
   const patchAppConfigRef = useRef(patchAppConfig)
   patchAppConfigRef.current = patchAppConfig
   const subStoreToggleQueueRef = useRef(Promise.resolve())
+  const [busy, setBusy] = useState(false)
+  const busyCountRef = useRef(0)
 
   const enqueueSubStoreAction = (action: () => Promise<void>): void => {
+    busyCountRef.current++
+    setBusy(true)
     const task = subStoreToggleQueueRef.current.then(async () => {
       try {
         await action()
@@ -43,6 +47,8 @@ const SubStoreConfig: React.FC = () => {
         alert(e)
       } finally {
         await mutateAppConfig()
+        busyCountRef.current--
+        if (busyCountRef.current === 0) setBusy(false)
       }
     })
     subStoreToggleQueueRef.current = task.catch(() => {})
@@ -95,6 +101,7 @@ const SubStoreConfig: React.FC = () => {
       <SettingItem title={t('substore.enable')} divider={useSubStore}>
         <Switch
           size="sm"
+          isDisabled={busy}
           isSelected={useSubStore}
           onValueChange={(v) => {
             enqueueSubStoreAction(async () => {
@@ -123,6 +130,7 @@ const SubStoreConfig: React.FC = () => {
           <SettingItem title={t('substore.allowLan')} divider>
             <Switch
               size="sm"
+              isDisabled={busy}
               isSelected={subStoreHost === '0.0.0.0'}
               onValueChange={(v) => {
                 enqueueSubStoreAction(async () => {
@@ -136,6 +144,7 @@ const SubStoreConfig: React.FC = () => {
           <SettingItem title={t('substore.useCustomBackend')} divider>
             <Switch
               size="sm"
+              isDisabled={busy}
               isSelected={useCustomSubStore}
               onValueChange={(v) => {
                 enqueueSubStoreAction(async () => {
@@ -167,6 +176,7 @@ const SubStoreConfig: React.FC = () => {
               <SettingItem title={t('substore.useProxy')} divider>
                 <Switch
                   size="sm"
+                  isDisabled={busy}
                   isSelected={useProxyInSubStore}
                   onValueChange={(v) => {
                     enqueueSubStoreAction(async () => {

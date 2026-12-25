@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 interface Props {
   theme: string
   onCancel: () => void
-  onConfirm: (script: string) => void
+  onConfirm: (script: string) => void | Promise<void>
 }
 
 const CSSEditorModal: React.FC<Props> = (props) => {
@@ -31,6 +31,9 @@ const CSSEditorModal: React.FC<Props> = (props) => {
         .catch((error) => {
           if (!cancelled) alert(error)
         })
+    } else {
+      setCurrData('')
+      setLoaded(true)
     }
     return (): void => {
       cancelled = true

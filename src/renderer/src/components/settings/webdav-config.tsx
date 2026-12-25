@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 
 const WebdavConfig: React.FC = () => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
+  const { appConfig, mutateAppConfig } = useAppConfig()
   const { webdavUrl, webdavUsername, webdavPassword, webdavDir = 'mihomo-party' } = appConfig || {}
   const [backuping, setBackuping] = useState(false)
   const [restoring, setRestoring] = useState(false)
@@ -21,16 +21,17 @@ const WebdavConfig: React.FC = () => {
   const [restoreOpen, setRestoreOpen] = useState(false)
 
   const [webdav, setWebdav] = useState({ webdavUrl, webdavUsername, webdavPassword, webdavDir })
-  const dirtyRef = useRef(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const latestWebdavRef = useRef(webdav)
   latestWebdavRef.current = webdav
-  const patchAppConfigRef = useRef(patchAppConfig)
-  patchAppConfigRef.current = patchAppConfig
+  const mutateAppConfigRef = useRef(mutateAppConfig)
+  mutateAppConfigRef.current = mutateAppConfig
+  const inFlightCountRef = useRef(0)
+  const inFlightErrorRef = useRef<unknown>(undefined)
   const inFlightPatchRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
-    if (appConfig && !dirtyRef.current) {
+    if (appConfig && !timerRef.current && inFlightCountRef.current === 0) {
       setWebdav({
         webdavUrl: appConfig.webdavUrl,
         webdavUsername: appConfig.webdavUsername,
@@ -40,50 +41,61 @@ const WebdavConfig: React.FC = () => {
     }
   }, [appConfig])
 
+  const runWebdavPatch = (payload: typeof webdav, alertOnError: boolean): Promise<void> => {
+    inFlightCountRef.current++
+    inFlightErrorRef.current = undefined
+    const task = (async (): Promise<void> => {
+      try {
+        await patchAppConfigIpc(payload)
+      } catch (e) {
+        inFlightErrorRef.current = e
+        if (alertOnError) alert(e)
+        throw e
+      } finally {
+        inFlightCountRef.current--
+        await mutateAppConfigRef.current()
+      }
+    })()
+    inFlightPatchRef.current = task.catch(() => {})
+    return task
+  }
+
   useEffect(() => {
     return (): void => {
       if (timerRef.current) {
         clearTimeout(timerRef.current)
         timerRef.current = null
-        inFlightPatchRef.current = patchAppConfigRef.current(latestWebdavRef.current)
+        void runWebdavPatch(latestWebdavRef.current, false).catch(() => {})
       }
     }
   }, [])
 
   const scheduleWebdavPatch = (next: typeof webdav): void => {
-    dirtyRef.current = true
     setWebdav(next)
     latestWebdavRef.current = next
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => {
       timerRef.current = null
-      inFlightPatchRef.current = patchAppConfigRef.current(latestWebdavRef.current)
+      void runWebdavPatch(latestWebdavRef.current, true).catch(() => {})
     }, 500)
   }
 
-  const flushWebdavPatch = async (): Promise<void> => {
+  const flushWebdavPatch = async (): Promise<boolean> => {
     if (timerRef.current) {
       clearTimeout(timerRef.current)
       timerRef.current = null
-      const task = (async (): Promise<void> => {
-        try {
-          await patchAppConfigIpc(latestWebdavRef.current)
-        } finally {
-          await mutateAppConfig()
-        }
-      })()
-      inFlightPatchRef.current = task.catch(() => {})
-      await task
-    } else {
-      await inFlightPatchRef.current
+      await runWebdavPatch(latestWebdavRef.current, false)
+      return true
     }
+    await inFlightPatchRef.current
+    return inFlightErrorRef.current === undefined
   }
 
   const handleBackup = async (): Promise<void> => {
     if (backuping || restoring) return
     setBackuping(true)
     try {
-      await flushWebdavPatch()
+      if (!(await flushWebdavPatch())) return
       await webdavBackup()
       new window.Notification(t('webdav.notification.backupSuccess.title'), {
         body: t('webdav.notification.backupSuccess.body')
@@ -99,7 +111,7 @@ const WebdavConfig: React.FC = () => {
     if (backuping || restoring) return
     try {
       setRestoring(true)
-      await flushWebdavPatch()
+      if (!(await flushWebdavPatch())) return
       const filenames = await listWebdavBackups()
       setFilenames(filenames)
       setRestoreOpen(true)

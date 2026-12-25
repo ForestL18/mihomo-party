@@ -310,3 +310,42 @@ test('stringifyMihomoYaml always quotes strings that yaml.v3 would parse as numb
   }
   assert.deepEqual(parseMihomoYaml(dumped), tricky)
 })
+
+test('BigInt fields work with console.log and JSON.stringify inside isolated VM override context without mutating host BigInt.prototype', () => {
+  const profile = parseMihomoYaml(`
+custom_id: 9007199254740993
+name: test
+`)
+  assert.equal(typeof profile.custom_id, 'bigint')
+  assert.equal(typeof BigInt.prototype.toJSON, 'undefined')
+
+  const logs = []
+  const stringifyLog = (data) =>
+    JSON.stringify(data, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
+  const ctx = {
+    console: Object.freeze({
+      log(data) {
+        logs.push(stringifyLog(data))
+      }
+    })
+  }
+  vm.createContext(ctx)
+  vm.runInContext(
+    "Object.defineProperty(BigInt.prototype, 'toJSON', { value() { return this.toString() }, configurable: true, writable: true })",
+    ctx
+  )
+  const script = `
+function main(config) {
+  console.log(config);
+  const cloned = JSON.parse(JSON.stringify(config));
+  cloned.touched = true;
+  return cloned;
+}
+`
+  const result = vm.runInContext(`${script} main(${serializeProfileForVm(profile)})`, ctx)
+  assert.equal(result.custom_id, '9007199254740993')
+  assert.equal(result.touched, true)
+  assert.equal(logs.length, 1)
+  assert.equal(JSON.parse(logs[0]).custom_id, '9007199254740993')
+  assert.equal(typeof BigInt.prototype.toJSON, 'undefined')
+})

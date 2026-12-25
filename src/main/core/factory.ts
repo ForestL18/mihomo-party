@@ -248,24 +248,30 @@ function runOverrideScript(
       flag
     })
   }
+  const stringifyLog = (data: unknown): string =>
+    JSON.stringify(data, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
   try {
     const ctx = {
       console: Object.freeze({
         log(data: never) {
-          log('log', JSON.stringify(data))
+          log('log', stringifyLog(data))
         },
         info(data: never) {
-          log('info', JSON.stringify(data))
+          log('info', stringifyLog(data))
         },
         error(data: never) {
-          log('error', JSON.stringify(data))
+          log('error', stringifyLog(data))
         },
         debug(data: never) {
-          log('debug', JSON.stringify(data))
+          log('debug', stringifyLog(data))
         }
       })
     }
     vm.createContext(ctx)
+    vm.runInContext(
+      "Object.defineProperty(BigInt.prototype, 'toJSON', { value() { return this.toString() }, configurable: true, writable: true })",
+      ctx
+    )
     const code = `${script} main(${serializeProfileForVm(profile)})`
     log('info', '开始执行脚本', 'w')
     const newProfile = vm.runInContext(code, ctx)

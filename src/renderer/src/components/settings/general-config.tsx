@@ -43,9 +43,13 @@ const GeneralConfig: React.FC = () => {
   const [togglingAutoStart, setTogglingAutoStart] = useState(false)
   const [isRelaunching, setIsRelaunching] = useState(false)
   const uiShellQueueRef = useRef(Promise.resolve())
+  const [uiShellBusy, setUiShellBusy] = useState(false)
+  const uiShellBusyCountRef = useRef(0)
   const { setTheme } = useTheme()
 
   const enqueueUiShellAction = (action: () => Promise<void>): void => {
+    uiShellBusyCountRef.current++
+    setUiShellBusy(true)
     const task = uiShellQueueRef.current.then(async () => {
       try {
         await action()
@@ -53,6 +57,8 @@ const GeneralConfig: React.FC = () => {
         alert(e)
       } finally {
         await mutateAppConfig()
+        uiShellBusyCountRef.current--
+        if (uiShellBusyCountRef.current === 0) setUiShellBusy(false)
       }
     })
     uiShellQueueRef.current = task.catch(() => {})
@@ -90,9 +96,13 @@ const GeneralConfig: React.FC = () => {
           theme={customTheme}
           onCancel={() => setOpenCSSEditor(false)}
           onConfirm={async (css: string) => {
-            await writeTheme(customTheme, css)
-            await applyTheme(customTheme)
-            setOpenCSSEditor(false)
+            try {
+              await writeTheme(customTheme, css)
+              await applyTheme(customTheme)
+              setOpenCSSEditor(false)
+            } catch (e) {
+              alert(e)
+            }
           }}
         />
       )}
@@ -305,6 +315,7 @@ const GeneralConfig: React.FC = () => {
         <SettingItem title={t('settings.showFloatingWindow')} divider>
           <Switch
             size="sm"
+            isDisabled={uiShellBusy}
             isSelected={showFloating}
             onValueChange={(v) => {
               enqueueUiShellAction(async () => {
@@ -324,6 +335,7 @@ const GeneralConfig: React.FC = () => {
             <SettingItem title={t('settings.spinFloatingIcon')} divider>
               <Switch
                 size="sm"
+                isDisabled={uiShellBusy}
                 isSelected={spinFloatingIcon}
                 onValueChange={(v) => {
                   enqueueUiShellAction(async () => {
@@ -336,6 +348,7 @@ const GeneralConfig: React.FC = () => {
             <SettingItem title={t('settings.disableTray')} divider>
               <Switch
                 size="sm"
+                isDisabled={uiShellBusy}
                 isSelected={disableTray}
                 onValueChange={(v) => {
                   enqueueUiShellAction(async () => {
@@ -370,6 +383,7 @@ const GeneralConfig: React.FC = () => {
             >
               <Switch
                 size="sm"
+                isDisabled={uiShellBusy}
                 isSelected={showTraffic}
                 onValueChange={(v) => {
                   enqueueUiShellAction(async () => {

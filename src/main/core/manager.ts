@@ -232,7 +232,7 @@ function checkNotClosing(): void {
   if (restoring) throw new Error('Core is restoring backup')
 }
 
-async function startCore(detached = false): Promise<void> {
+async function startCore(detached = false, onTunDisabled?: () => void): Promise<void> {
   checkNotClosing()
   // File watchers and deep links can arrive before session recovery finishes.
   if (!ownershipChecked) throw new Error('Core ownership has not been checked')
@@ -439,6 +439,7 @@ async function startCore(detached = false): Promise<void> {
         await patchControledMihomoConfig({ tun: { enable: false } })
         mainWindow?.webContents.send('controledMihomoConfigUpdated')
         ipcMain.emit('updateTrayMenu')
+        onTunDisabled?.()
         throw new Error(i18next.t('tun.error.tunPermissionDenied'))
       }
       if (error instanceof ControllerBusyError)
@@ -598,7 +599,11 @@ async function upgradeCoreInternal(): Promise<void> {
   if (!ownershipChecked) throw new Error('Core ownership has not been checked')
   const { core = 'mihomo' } = await getAppConfig()
   const targetCore: CoreChannel = core === 'mihomo-alpha' ? 'mihomo-alpha' : 'mihomo'
-  const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
+  const {
+    'mixed-port': mixedPort = 7890,
+    port: httpPort = 0,
+    authentication
+  } = await getControledMihomoConfig()
   const corePath = mihomoCorePath(targetCore)
   let currentVersion: string | undefined
   if (hasRunningCore()) {
@@ -617,6 +622,9 @@ async function upgradeCoreInternal(): Promise<void> {
       corePath,
       currentVersion,
       mixedPort,
+      httpPort,
+      authentication,
+      tempParentDir: path.join(dataDir(), 'core-upgrade-tmp'),
       useProxy: hasRunningCore(),
       signal: controller.signal
     })
@@ -637,11 +645,12 @@ async function upgradeCoreInternal(): Promise<void> {
       const wasRunning = hasRunningCore()
       await stopCurrent()
       checkNotClosing()
-      const backup = await installCoreBinary(readyStaged.binaryPath, corePath)
-      try {
-        checkNotClosing()
-        await startCore()
-      } catch (error) {
+      const backup = await installCoreBinary(
+        readyStaged.binaryPath,
+        corePath,
+        path.join(dataDir(), 'core-backups')
+      )
+      const rollbackAndRestore = async (): Promise<void> => {
         await rollbackCoreBinary(backup).catch((rollbackError) =>
           log(`Cannot restore previous core binary: ${rollbackError}`)
         )
@@ -650,7 +659,26 @@ async function upgradeCoreInternal(): Promise<void> {
             log(`Cannot restart previous core after upgrade rollback: ${restoreError}`)
           )
         }
-        throw error
+      }
+      let tunDisabledByUpgrade = false
+      try {
+        checkNotClosing()
+        await startCore(false, () => {
+          tunDisabledByUpgrade = true
+        })
+      } catch (error) {
+        if (tunDisabledByUpgrade && !closing && !restoring) {
+          try {
+            checkNotClosing()
+            await startCore()
+          } catch (retryError) {
+            await rollbackAndRestore()
+            throw retryError
+          }
+        } else {
+          await rollbackAndRestore()
+          throw error
+        }
       }
       await cleanupCoreBackup(backup)
     })

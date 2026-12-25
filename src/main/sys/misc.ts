@@ -141,7 +141,7 @@ export function resetAppConfig(): void {
         'cmd',
         [
           '/C',
-          `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
+          `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue; exit 0 & rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
         ],
         {
           shell: true,

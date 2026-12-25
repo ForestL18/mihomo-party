@@ -12,7 +12,7 @@ import {
 interface ProfileConfigContextType {
   profileConfig: IProfileConfig | undefined
   reorderProfiles: (ids: string[]) => Promise<void>
-  mutateProfileConfig: () => void
+  mutateProfileConfig: () => Promise<IProfileConfig | undefined>
   addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean>
   updateProfileItem: (item: IProfileItem) => Promise<void>
   removeProfileItem: (id: string) => Promise<void>

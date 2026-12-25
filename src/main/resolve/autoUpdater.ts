@@ -100,7 +100,7 @@ async function downloadAndInstallUpdateInternal(version: string): Promise<void> 
           'cmd',
           [
             '/C',
-            `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && "${destPath}" /S --force-run"`
+            `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue; exit 0 & "${destPath}" /S --force-run"`
           ],
           {
             shell: true,
@@ -119,7 +119,7 @@ async function downloadAndInstallUpdateInternal(version: string): Promise<void> 
           'cmd',
           [
             '/C',
-            `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue && "${path.join(dataDir(), '7za.exe')}" x -o"${exeDir()}" -y "${destPath}" & start "" "${exePath()}""`
+            `"powershell.exe -NoProfile -NonInteractive -Command Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue; exit 0 & "${path.join(dataDir(), '7za.exe')}" x -o"${exeDir()}" -y "${destPath}" & start "" "${exePath()}""`
           ],
           {
             shell: true,

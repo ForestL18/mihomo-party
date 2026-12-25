@@ -13,7 +13,7 @@ interface OverrideConfigContextType {
   overrideConfig: IOverrideConfig | undefined
   setOverrideConfig: (config: IOverrideConfig) => Promise<void>
   reorderOverrides: (ids: string[]) => Promise<void>
-  mutateOverrideConfig: () => void
+  mutateOverrideConfig: () => Promise<IOverrideConfig | undefined>
   addOverrideItem: (item: Partial<IOverrideItem>) => Promise<boolean>
   updateOverrideItem: (item: IOverrideItem) => Promise<void>
   removeOverrideItem: (id: string) => Promise<void>

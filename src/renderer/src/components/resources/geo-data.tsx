@@ -7,20 +7,28 @@ import { useEffect, useState } from 'react'
 import { IoMdRefresh } from 'react-icons/io'
 import { useTranslation } from 'react-i18next'
 
+const DEFAULT_GEOX_URL = {
+  geoip: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat',
+  geosite: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat',
+  mmdb: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb',
+  asn: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb'
+}
+
 const GeoData: React.FC = () => {
   const { t } = useTranslation()
   const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
   const {
-    'geox-url': geoxUrl = {
-      geoip: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat',
-      geosite: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat',
-      mmdb: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb',
-      asn: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb'
-    },
+    'geox-url': rawGeoxUrl,
     'geodata-mode': geoMode = false,
     'geo-auto-update': geoAutoUpdate = false,
     'geo-update-interval': geoUpdateInterval = 24
   } = controledMihomoConfig || {}
+  const geoxUrl = {
+    geoip: rawGeoxUrl?.geoip ?? DEFAULT_GEOX_URL.geoip,
+    geosite: rawGeoxUrl?.geosite ?? DEFAULT_GEOX_URL.geosite,
+    mmdb: rawGeoxUrl?.mmdb ?? DEFAULT_GEOX_URL.mmdb,
+    asn: rawGeoxUrl?.asn ?? DEFAULT_GEOX_URL.asn
+  }
   const [geoipInput, setGeoIpInput] = useState(geoxUrl.geoip)
   const [geositeInput, setGeositeInput] = useState(geoxUrl.geosite)
   const [mmdbInput, setMmdbInput] = useState(geoxUrl.mmdb)

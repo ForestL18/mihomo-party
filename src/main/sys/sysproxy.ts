@@ -108,7 +108,14 @@ export function triggerSysProxy(enable: boolean): Promise<void> {
 // in one queue so UI, Tray, and Shortcut callers can never invert each other.
 export function setSysProxyEnabled(enable: boolean): Promise<boolean> {
   return queueSysProxy(async () => {
-    await applySysProxy(enable)
+    try {
+      await applySysProxy(enable)
+    } catch (error) {
+      if (enable) {
+        await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+      }
+      throw error
+    }
     await patchAppConfig({ sysProxy: { enable } })
     return enable
   })

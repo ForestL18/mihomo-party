@@ -119,7 +119,12 @@ const Mihomo: React.FC = () => {
     setSkipAuthPrefixesInput(skipAuthPrefixes)
   }, [skipAuthPrefixesKey])
 
+  const [restarting, setRestarting] = React.useState(false)
+  const restartingCountRef = React.useRef(0)
+
   const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<boolean> => {
+    restartingCountRef.current++
+    setRestarting(true)
     try {
       await patchControledAndRestart(patch)
       return true
@@ -128,10 +133,14 @@ const Mihomo: React.FC = () => {
       return false
     } finally {
       await mutateControledMihomoConfig()
+      restartingCountRef.current--
+      if (restartingCountRef.current === 0) setRestarting(false)
     }
   }
 
   const handleConfigChangeWithRestart = async (key: string, value: unknown): Promise<void> => {
+    restartingCountRef.current++
+    setRestarting(true)
     try {
       await patchAppConfigIpc({ [key]: value })
       await restartCore()
@@ -140,13 +149,15 @@ const Mihomo: React.FC = () => {
     } finally {
       await mutateAppConfig()
       window.dispatchEvent(new Event('mihomo-core-changed'))
+      restartingCountRef.current--
+      if (restartingCountRef.current === 0) setRestarting(false)
     }
   }
 
   return (
     <>
       {lanOpen && <InterfaceModal onClose={() => setLanOpen(false)} />}
-      <BasePage keepWindow={upgrading || savingMixedPort} title={t('mihomo.title')}>
+      <BasePage keepWindow={upgrading || savingMixedPort || restarting} title={t('mihomo.title')}>
         <SettingCard>
           <SettingItem
             title={t('mihomo.coreVersion')}
@@ -185,6 +196,7 @@ const Mihomo: React.FC = () => {
           >
             <Select
               disableAnimation
+              isDisabled={restarting}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
@@ -420,6 +432,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.ipv6')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={ipv6}
               onValueChange={(v) => {
                 onChangeNeedRestart({ ipv6: v })
@@ -444,6 +457,7 @@ const Mihomo: React.FC = () => {
           >
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={allowLan}
               onValueChange={(v) => {
                 onChangeNeedRestart({ 'allow-lan': v })
@@ -691,6 +705,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.unifiedDelay')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={unifiedDelay}
               onValueChange={(v) => {
                 onChangeNeedRestart({ 'unified-delay': v })
@@ -700,6 +715,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.tcpConcurrent')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={tcpConcurrent}
               onValueChange={(v) => {
                 onChangeNeedRestart({ 'tcp-concurrent': v })
@@ -709,6 +725,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.storeSelectedNode')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={storeSelected}
               onValueChange={(v) => {
                 onChangeNeedRestart({ profile: { 'store-selected': v } })
@@ -718,6 +735,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.storeFakeIp')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={storeFakeIp}
               onValueChange={(v) => {
                 onChangeNeedRestart({ profile: { 'store-fake-ip': v } })
@@ -727,6 +745,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.disableLoopbackDetector')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={disableLoopbackDetector}
               onValueChange={(v) => {
                 handleConfigChangeWithRestart('disableLoopbackDetector', v)
@@ -736,6 +755,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.disableEmbedCA')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={disableEmbedCA}
               onValueChange={(v) => {
                 handleConfigChangeWithRestart('disableEmbedCA', v)
@@ -745,6 +765,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.disableSystemCA')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={disableSystemCA}
               onValueChange={(v) => {
                 handleConfigChangeWithRestart('disableSystemCA', v)
@@ -754,6 +775,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.skipSystemIpv6Check')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={skipSystemIpv6Check}
               onValueChange={(v) => {
                 handleConfigChangeWithRestart('skipSystemIpv6Check', v)
@@ -763,6 +785,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.skipSafePathCheck')} divider>
             <Switch
               size="sm"
+              isDisabled={restarting}
               isSelected={skipSafePathCheck}
               onValueChange={(v) => {
                 handleConfigChangeWithRestart('skipSafePathCheck', v)
@@ -809,6 +832,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.logLevel')} divider>
             <Select
               disableAnimation
+              isDisabled={restarting}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
@@ -829,6 +853,7 @@ const Mihomo: React.FC = () => {
           <SettingItem title={t('mihomo.findProcess')} divider>
             <Select
               disableAnimation
+              isDisabled={restarting}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"

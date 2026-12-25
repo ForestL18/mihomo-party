@@ -167,10 +167,15 @@ const childProcess = `
 `
 const readiness = `
   export * from '${new URL('../src/main/core/readiness.ts', import.meta.url)}'
-  import { ControllerBusyError } from '${new URL('../src/main/core/readiness.ts', import.meta.url)}'
+  import { ControllerBusyError, TunPermissionError, waitForController as realWait } from '${new URL('../src/main/core/readiness.ts', import.meta.url)}'
   export const assertControllerFree=async(endpoint)=>{
     const fn = globalThis.managerFixture?.assertFree
     if(fn) return await fn(endpoint, ControllerBusyError)
+  }
+  export const waitForController=async(proc, probe, timeout)=>{
+    const fn = globalThis.managerFixture?.waitForController
+    if(fn) return await fn(proc, probe, timeout, { TunPermissionError, ControllerBusyError })
+    return await realWait(proc, probe, timeout)
   }
 `
 const hooks = registerHooks({
@@ -494,6 +499,46 @@ test('upgradeCore rolls back binary and restores previous core if new core fails
   assert.equal(state.cleanedBackups.length, 0)
   assert.equal(state.children.length, 2)
   assert.equal(state.children[1].exitCode, null)
+})
+
+test('upgradeCore keeps upgraded binary and retries without TUN when startCore hits TunPermissionError', async (t) => {
+  const state = await fixture(t)
+  state.controled.tun = { enable: true }
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  let firstAttempt = true
+  state.waitForController = async (_proc, _probe, _timeout, { TunPermissionError }) => {
+    if (firstAttempt) {
+      firstAttempt = false
+      throw new TunPermissionError('tun denied')
+    }
+  }
+
+  await manager.upgradeCore()
+  assert.equal(state.rollbacks.length, 0)
+  assert.equal(state.cleanedBackups.length, 1)
+  assert.equal(state.controled.tun.enable, false)
+  assert.equal(state.children.at(-1).exitCode, null)
+  assert.equal(state.events.includes('rollback'), false)
+  assert.equal(state.events.includes('cleanup-backup'), true)
+})
+
+test('upgradeCore rolls back upgraded binary if retry startCore after TunPermissionError also fails', async (t) => {
+  const state = await fixture(t)
+  state.controled.tun = { enable: true }
+  await manager.startOrResumeCore()
+  state.events.length = 0
+  let attempt = 0
+  state.waitForController = async (_proc, _probe, _timeout, { TunPermissionError }) => {
+    attempt++
+    if (attempt === 1) throw new TunPermissionError('tun denied')
+    if (attempt === 2) throw new Error('retry failed')
+  }
+
+  await assert.rejects(manager.upgradeCore(), /retry failed/)
+  assert.equal(state.rollbacks.length, 1)
+  assert.equal(state.cleanedBackups.length, 0)
+  assert.equal(state.events.includes('rollback'), true)
 })
 
 test('applyCoreConfigPatch serializes hot patches in FIFO order and behind restartCore', async (t) => {

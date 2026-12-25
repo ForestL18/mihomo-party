@@ -355,3 +355,31 @@ test('offline 5s retry timer does not re-enable proxy if appConfig.sysProxy.enab
   assert.deepEqual(state.calls, [])
   assert.equal(server.pacPort, 0)
 })
+
+test('setSysProxyEnabled(true) resets appConfig.sysProxy.enable to false when enable fails after disabling previous proxy', async (t) => {
+  const sysproxy = await import('../src/main/sys/sysproxy.ts')
+  const state = proxyFixture(t)
+  state.failNative = 'native auto proxy failed'
+  state.exec = ([command], done) => {
+    state.calls.push(command)
+    if (command === 'pac') return done(new Error('sysproxy.exe failed'))
+    done(null, '')
+  }
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+    delete globalThis.serverPatchAppConfig
+  })
+  globalThis.serverPatchAppConfig = async (patch) => {
+    if (patch.sysProxy) {
+      globalThis.serverAppConfig.sysProxy = {
+        ...globalThis.serverAppConfig.sysProxy,
+        ...patch.sysProxy
+      }
+    }
+  }
+
+  await assert.rejects(sysproxy.setSysProxyEnabled(true), /native auto proxy failed/)
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(server.pacPort, 0)
+})

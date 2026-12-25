@@ -235,6 +235,8 @@ async function shutdown(): Promise<boolean> {
     clearQuitAction()
     quitting = undefined
     dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
+    void initProfileUpdater(true).catch(() => {})
+    void startSSIDCheck().catch(() => {})
     return false
   }
   await Promise.allSettled([
@@ -536,6 +538,10 @@ async function createWindowInternal(restoring = false): Promise<void> {
   })
 
   mainWindow.on('session-end', () => {
+    if (!sysProxyDisabled) {
+      disableSysProxySync()
+      sysProxyDisabled = true
+    }
     void quitSafely()
   })
 

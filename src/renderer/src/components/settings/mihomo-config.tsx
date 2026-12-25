@@ -37,15 +37,26 @@ const MihomoConfig: React.FC = () => {
   const [concurrencyInput, setConcurrencyInput] = useState(delayTestConcurrency?.toString() ?? '')
   const [timeoutInput, setTimeoutInput] = useState(delayTestTimeout?.toString() ?? '')
   const [tokenInput, setTokenInput] = useState(githubToken)
-  const initializedInputsRef = useRef(false)
+  const concurrencyInFlightRef = useRef(0)
+  const timeoutInFlightRef = useRef(0)
+  const tokenInFlightRef = useRef(0)
+  const [restarting, setRestarting] = useState(false)
+  const restartingCountRef = useRef(0)
   useEffect(() => {
-    if (appConfig && !initializedInputsRef.current) {
-      initializedInputsRef.current = true
+    if (concurrencyInFlightRef.current === 0) {
       setConcurrencyInput(delayTestConcurrency?.toString() ?? '')
+    }
+  }, [delayTestConcurrency])
+  useEffect(() => {
+    if (timeoutInFlightRef.current === 0) {
       setTimeoutInput(delayTestTimeout?.toString() ?? '')
+    }
+  }, [delayTestTimeout])
+  useEffect(() => {
+    if (tokenInFlightRef.current === 0) {
       setTokenInput(githubToken)
     }
-  }, [appConfig, delayTestConcurrency, delayTestTimeout, githubToken])
+  }, [githubToken])
   const urlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const uaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const urlPendingRef = useRef<string | undefined>(undefined)
@@ -172,8 +183,20 @@ const MihomoConfig: React.FC = () => {
           placeholder={t('mihomo.delayTest.concurrencyPlaceholder')}
           onValueChange={(v) => {
             setConcurrencyInput(v)
-            const parsed = parseInt(v)
-            if (!Number.isNaN(parsed)) void patchAppConfig({ delayTestConcurrency: parsed })
+            if (v.trim() === '') {
+              concurrencyInFlightRef.current++
+              void patchAppConfig({ delayTestConcurrency: undefined }).finally(() => {
+                concurrencyInFlightRef.current--
+              })
+              return
+            }
+            const parsed = parseInt(v, 10)
+            if (!Number.isNaN(parsed)) {
+              concurrencyInFlightRef.current++
+              void patchAppConfig({ delayTestConcurrency: parsed }).finally(() => {
+                concurrencyInFlightRef.current--
+              })
+            }
           }}
         />
       </SettingItem>
@@ -186,8 +209,20 @@ const MihomoConfig: React.FC = () => {
           placeholder={t('mihomo.delayTest.timeoutPlaceholder')}
           onValueChange={(v) => {
             setTimeoutInput(v)
-            const parsed = parseInt(v)
-            if (!Number.isNaN(parsed)) void patchAppConfig({ delayTestTimeout: parsed })
+            if (v.trim() === '') {
+              timeoutInFlightRef.current++
+              void patchAppConfig({ delayTestTimeout: undefined }).finally(() => {
+                timeoutInFlightRef.current--
+              })
+              return
+            }
+            const parsed = parseInt(v, 10)
+            if (!Number.isNaN(parsed)) {
+              timeoutInFlightRef.current++
+              void patchAppConfig({ delayTestTimeout: parsed }).finally(() => {
+                timeoutInFlightRef.current--
+              })
+            }
           }}
         />
       </SettingItem>
@@ -230,7 +265,10 @@ const MihomoConfig: React.FC = () => {
           placeholder={t('mihomo.gist.token')}
           onValueChange={(v) => {
             setTokenInput(v)
-            void patchAppConfig({ githubToken: v })
+            tokenInFlightRef.current++
+            void patchAppConfig({ githubToken: v }).finally(() => {
+              tokenInFlightRef.current--
+            })
           }}
         />
       </SettingItem>
@@ -258,12 +296,15 @@ const MihomoConfig: React.FC = () => {
         <SettingItem title={t('mihomo.cpuPriority.title')} divider>
           <Select
             disableAnimation
+            isDisabled={restarting}
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
             size="sm"
             selectedKeys={new Set([mihomoCpuPriority])}
             disallowEmptySelection={true}
             onSelectionChange={async (v) => {
+              restartingCountRef.current++
+              setRestarting(true)
               try {
                 await patchAppConfigIpc({
                   mihomoCpuPriority: v.currentKey as Priority
@@ -273,6 +314,8 @@ const MihomoConfig: React.FC = () => {
                 alert(e)
               } finally {
                 await mutateAppConfig()
+                restartingCountRef.current--
+                if (restartingCountRef.current === 0) setRestarting(false)
               }
             }}
           >
@@ -292,8 +335,11 @@ const MihomoConfig: React.FC = () => {
       <SettingItem title={t('mihomo.workDir.title')} help={t('mihomo.workDir.tooltip')} divider>
         <Switch
           size="sm"
+          isDisabled={restarting}
           isSelected={diffWorkDir}
           onValueChange={async (v) => {
+            restartingCountRef.current++
+            setRestarting(true)
             try {
               await patchAppConfigIpc({ diffWorkDir: v })
               await restartCore()
@@ -301,6 +347,8 @@ const MihomoConfig: React.FC = () => {
               alert(e)
             } finally {
               await mutateAppConfig()
+              restartingCountRef.current--
+              if (restartingCountRef.current === 0) setRestarting(false)
             }
           }}
         />
@@ -308,8 +356,11 @@ const MihomoConfig: React.FC = () => {
       <SettingItem title={t('mihomo.controlDns')} divider>
         <Switch
           size="sm"
+          isDisabled={restarting}
           isSelected={controlDns}
           onValueChange={async (v) => {
+            restartingCountRef.current++
+            setRestarting(true)
             try {
               await patchAppConfigIpc({ controlDns: v })
               await patchControledAndRestart({})
@@ -317,6 +368,8 @@ const MihomoConfig: React.FC = () => {
               alert(e)
             } finally {
               await mutateAppConfig()
+              restartingCountRef.current--
+              if (restartingCountRef.current === 0) setRestarting(false)
             }
           }}
         />
@@ -324,8 +377,11 @@ const MihomoConfig: React.FC = () => {
       <SettingItem title={t('mihomo.controlSniff')} divider>
         <Switch
           size="sm"
+          isDisabled={restarting}
           isSelected={controlSniff}
           onValueChange={async (v) => {
+            restartingCountRef.current++
+            setRestarting(true)
             try {
               await patchAppConfigIpc({ controlSniff: v })
               await patchControledAndRestart({})
@@ -333,6 +389,8 @@ const MihomoConfig: React.FC = () => {
               alert(e)
             } finally {
               await mutateAppConfig()
+              restartingCountRef.current--
+              if (restartingCountRef.current === 0) setRestarting(false)
             }
           }}
         />

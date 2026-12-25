@@ -183,3 +183,62 @@ test('prepareCoreUpgrade rejects corrupt binary failing smoke check and cleans u
     })
   )
 })
+
+test('prepareCoreUpgrade uses custom tempParentDir and falls back to httpPort with authentication when mixedPort is 0', async () => {
+  const customTmp = join(dir, 'custom-upgrade-tmp')
+  const corePath = join(dir, 'mihomo-http-fallback')
+  const newBinary = makeShellBinary('v1.19.37')
+  const gzPayload = gzipSync(newBinary)
+  const seenProxies = []
+  globalThis.coreUpdaterAxios = async (url, config) => {
+    seenProxies.push({ url, proxy: config.proxy })
+    if (url.endsWith('/version.txt')) return { data: 'v1.19.37\n' }
+    if (url.endsWith('.gz')) return { data: gzPayload }
+    throw new Error('unexpected url: ' + url)
+  }
+
+  const staged = await updater.prepareCoreUpgrade({
+    core: 'mihomo',
+    corePath,
+    currentVersion: 'v1.19.36',
+    mixedPort: 0,
+    httpPort: 7892,
+    authentication: ['alice:sec:ret'],
+    tempParentDir: customTmp,
+    useProxy: true
+  })
+  try {
+    assert.ok(staged.tempDir.startsWith(customTmp))
+    assert.ok(
+      seenProxies.some(
+        (r) =>
+          r.proxy &&
+          r.proxy.port === 7892 &&
+          r.proxy.auth?.username === 'alice' &&
+          r.proxy.auth?.password === 'sec:ret'
+      )
+    )
+    assert.ok(seenProxies.every((r) => !r.proxy || r.proxy.port !== 0))
+  } finally {
+    await updater.cleanupStagedCore(staged)
+  }
+})
+
+test('installCoreBinary and cleanupCoreBackup handle user-writable backupDir without requiring elevation', async () => {
+  const corePath = join(dir, 'mihomo-backupdir')
+  const stagedPath = join(dir, 'mihomo-staged-new')
+  const backupDir = join(dir, 'user-backups')
+  await writeFile(corePath, makeShellBinary('v1.19.34'))
+  await writeFile(stagedPath, makeShellBinary('v1.19.35'))
+  await chmod(corePath, 0o755)
+  await chmod(stagedPath, 0o755)
+
+  const backup = await updater.installCoreBinary(stagedPath, corePath, backupDir)
+  assert.equal(backup.usedElevation, false)
+  assert.equal(backup.backupNeedsElevation, false)
+  assert.ok(backup.backupPath && existsSync(backup.backupPath))
+  assert.match(await readFile(corePath, 'utf8'), /v1\.19\.35/)
+
+  await updater.cleanupCoreBackup(backup)
+  assert.equal(existsSync(backup.backupPath), false)
+})

@@ -46,12 +46,12 @@ const TunSwitcher: React.FC<Props> = (props) => {
           ? { tun: { enable: nextEnable }, dns: { enable: true } }
           : { tun: { enable: nextEnable } }
       )
-      window.electron.ipcRenderer.send('updateFloatingWindow')
-      window.electron.ipcRenderer.send('updateTrayMenu')
     } catch (e) {
       alert(e)
     } finally {
       await mutateControledMihomoConfig()
+      window.electron.ipcRenderer.send('updateFloatingWindow')
+      window.electron.ipcRenderer.send('updateTrayMenu')
       setToggling(false)
     }
   }

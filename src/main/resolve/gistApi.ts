@@ -74,7 +74,7 @@ async function updateGist(token: string, id: string, content: string): Promise<v
 }
 
 let gistPending = Promise.resolve()
-let uploadPending = false
+let pendingUpload: Promise<void> | undefined
 
 function serializeGist<T>(action: () => Promise<T>): Promise<T> {
   const result = gistPending.then(action)
@@ -120,10 +120,11 @@ export function getGistUrl(): Promise<string> {
 }
 
 export function uploadRuntimeConfig(): Promise<void> {
-  if (uploadPending) return gistPending
-  uploadPending = true
-  return serializeGist(async () => {
-    uploadPending = false
+  if (pendingUpload) return pendingUpload
+  const run = serializeGist(async () => {
+    pendingUpload = undefined
     await uploadRuntimeConfigInternal()
   })
+  pendingUpload = run
+  return run
 }

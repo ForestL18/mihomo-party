@@ -33,6 +33,7 @@ export interface CoreBackup {
   corePath: string
   backupPath?: string
   usedElevation: boolean
+  backupNeedsElevation?: boolean
 }
 
 export interface PrepareCoreUpgradeOptions {
@@ -40,6 +41,9 @@ export interface PrepareCoreUpgradeOptions {
   corePath: string
   currentVersion?: string
   mixedPort?: number
+  httpPort?: number
+  authentication?: string[]
+  tempParentDir?: string
   useProxy?: boolean
   signal?: AbortSignal
   platform?: NodeJS.Platform
@@ -99,31 +103,51 @@ export function parseChecksum(checksumsText: string, assetName: string): string 
 }
 
 export function parseCoreVersionOutput(stdout: string): string | undefined {
-  const match = stdout.match(/(?:^|\s)((?:v\d+\.\d+\.\d+[A-Za-z0-9._-]*|(?:alpha|beta)-[A-Za-z0-9._-]+))/)
+  const match = stdout.match(
+    /(?:^|\s)((?:v\d+\.\d+\.\d+[A-Za-z0-9._-]*|(?:alpha|beta)-[A-Za-z0-9._-]+))/
+  )
   return match?.[1]
+}
+
+function parseProxyAuth(
+  authentication?: string[]
+): { username: string; password: string } | undefined {
+  if (!Array.isArray(authentication)) return undefined
+  for (const entry of authentication) {
+    if (typeof entry !== 'string') continue
+    const idx = entry.indexOf(':')
+    if (idx > 0) {
+      return { username: entry.slice(0, idx), password: entry.slice(idx + 1) }
+    }
+  }
+  return undefined
 }
 
 async function fetchWithFallback<T>(
   url: string,
   config: AxiosRequestConfig,
-  mixedPort: number,
+  proxyPorts: number[],
   useProxy: boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  proxyAuth?: { username: string; password: string }
 ): Promise<T> {
-  if (useProxy && mixedPort > 0) {
-    try {
-      const res = await axios.get<T>(url, {
-        ...config,
-        signal,
-        proxy: {
-          protocol: 'http',
-          host: '127.0.0.1',
-          port: mixedPort
-        }
-      })
-      return res.data
-    } catch (error) {
-      if (signal?.aborted) throw error
+  if (useProxy) {
+    for (const port of proxyPorts) {
+      try {
+        const res = await axios.get<T>(url, {
+          ...config,
+          signal,
+          proxy: {
+            protocol: 'http',
+            host: '127.0.0.1',
+            port,
+            ...(proxyAuth ? { auth: proxyAuth } : {})
+          }
+        })
+        return res.data
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
     }
   }
   const res = await axios.get<T>(url, {
@@ -171,6 +195,9 @@ export async function prepareCoreUpgrade(
     corePath,
     currentVersion,
     mixedPort = 7890,
+    httpPort = 0,
+    authentication,
+    tempParentDir,
     useProxy = false,
     signal,
     platform = process.platform,
@@ -179,6 +206,8 @@ export async function prepareCoreUpgrade(
   const spec = RELEASE_SPECS[core]
   if (!spec) throw new Error(`Unsupported core channel: ${core}`)
 
+  const proxyPorts = [...new Set([mixedPort, httpPort].filter((p) => p > 0))]
+  const proxyAuth = parseProxyAuth(authentication)
   const binaryBase = resolveCoreBinaryBase(platform, arch)
   const isWin = platform === 'win32'
   const ext = isWin ? 'zip' : 'gz'
@@ -186,9 +215,10 @@ export async function prepareCoreUpgrade(
   const rawVersion = await fetchWithFallback<string>(
     spec.versionUrl,
     { responseType: 'text', timeout: 15_000 },
-    mixedPort,
+    proxyPorts,
     useProxy,
-    signal
+    signal,
+    proxyAuth
   )
   const latestVersion = String(rawVersion).trim()
   if (!/^[A-Za-z0-9._-]+$/.test(latestVersion)) {
@@ -210,17 +240,19 @@ export async function prepareCoreUpgrade(
       timeout: 120_000,
       headers: { 'Content-Type': 'application/octet-stream' }
     },
-    mixedPort,
+    proxyPorts,
     useProxy,
-    signal
+    signal,
+    proxyAuth
   )
   const checksumsPromise = spec.checksumsUrl
     ? fetchWithFallback<string>(
         spec.checksumsUrl,
         { responseType: 'text', timeout: 15_000 },
-        mixedPort,
+        proxyPorts,
         useProxy,
-        signal
+        signal,
+        proxyAuth
       ).catch((error) => {
         if (signal?.aborted) throw error
         return undefined
@@ -245,7 +277,9 @@ export async function prepareCoreUpgrade(
     }
   }
 
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'mihomo-party-upgrade-'))
+  const parentDir = tempParentDir || os.tmpdir()
+  await mkdir(parentDir, { recursive: true })
+  const tempDir = await mkdtemp(path.join(parentDir, 'mihomo-party-upgrade-'))
   const binaryPath = path.join(tempDir, `${core}${isWin ? '.exe' : ''}`)
   try {
     signal?.throwIfAborted()
@@ -311,6 +345,36 @@ async function renameWithRetry(from: string, to: string, maxAttempts = 10): Prom
   }
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+async function runElevatedScript(script: string, args: string[], timeout = 60_000): Promise<void> {
+  if (process.platform === 'linux') {
+    await execFileAsync('pkexec', ['bash', '-c', script, '_', ...args], { timeout })
+    return
+  }
+  if (process.platform === 'darwin') {
+    const cmd = ['/bin/sh', '-c', script, '_', ...args].map(shellQuote).join(' ')
+    await execFileAsync(
+      'osascript',
+      [
+        '-e',
+        'on run argv',
+        '-e',
+        'do shell script (item 1 of argv) with administrator privileges',
+        '-e',
+        'end run',
+        '--',
+        cmd
+      ],
+      { timeout }
+    )
+    return
+  }
+  throw new Error(`Elevated core swap is not supported on ${process.platform}`)
+}
+
 async function runElevatedSwap(
   stagedBinaryPath: string,
   corePath: string,
@@ -322,27 +386,21 @@ staged="$1"
 target="$2"
 backup="$3"
 next="$2.new.$$"
+trap 'rm -f "$next"' EXIT
 cp "$staged" "$next"
 chmod 755 "$next"
 if [ -e "$target" ]; then
-  mv -f "$target" "$backup"
+  cp -p "$target" "$backup"
 fi
-if ! mv -f "$next" "$target"; then
-  rm -f "$next"
-  if [ -e "$backup" ]; then
-    mv -f "$backup" "$target"
-  fi
-  exit 1
-fi
+mv -f "$next" "$target"
 `
-  await execFileAsync('pkexec', ['bash', '-c', script, '_', stagedBinaryPath, corePath, backupPath], {
-    timeout: 60_000
-  })
+  await runElevatedScript(script, [stagedBinaryPath, corePath, backupPath], 60_000)
 }
 
 export async function installCoreBinary(
   stagedBinaryPath: string,
-  corePath: string
+  corePath: string,
+  backupDir?: string
 ): Promise<CoreBackup> {
   const dir = path.dirname(corePath)
   const suffix = randomUUID()
@@ -363,20 +421,32 @@ export async function installCoreBinary(
     return {
       corePath,
       backupPath: backedUp ? backupPath : undefined,
-      usedElevation: false
+      usedElevation: false,
+      backupNeedsElevation: false
     }
   } catch (error) {
     await rm(siblingNew, { force: true }).catch(() => {})
     if (backedUp && existsSync(backupPath)) {
       await renameWithRetry(backupPath, corePath).catch(() => {})
     }
-    if (process.platform === 'linux' && isPermissionDenied(error)) {
+    if (
+      (process.platform === 'linux' || process.platform === 'darwin') &&
+      isPermissionDenied(error)
+    ) {
       const hadExisting = existsSync(corePath)
-      await runElevatedSwap(stagedBinaryPath, corePath, backupPath)
+      let elevatedBackupPath = backupPath
+      let backupNeedsElevation = true
+      if (backupDir) {
+        await mkdir(backupDir, { recursive: true })
+        elevatedBackupPath = path.join(backupDir, `${path.basename(corePath)}.bak.${suffix}`)
+        backupNeedsElevation = false
+      }
+      await runElevatedSwap(stagedBinaryPath, corePath, elevatedBackupPath)
       return {
         corePath,
-        backupPath: hadExisting ? backupPath : undefined,
-        usedElevation: true
+        backupPath: hadExisting ? elevatedBackupPath : undefined,
+        usedElevation: true,
+        backupNeedsElevation
       }
     }
     throw error
@@ -386,10 +456,20 @@ export async function installCoreBinary(
 export async function rollbackCoreBinary(backup: CoreBackup): Promise<void> {
   if (!backup.backupPath) return
   if (!existsSync(backup.backupPath)) return
-  if (backup.usedElevation && process.platform === 'linux') {
-    await execFileAsync('pkexec', ['bash', '-c', 'mv -f "$1" "$2"', '_', backup.backupPath, backup.corePath], {
-      timeout: 30_000
-    })
+  if (backup.usedElevation && (process.platform === 'linux' || process.platform === 'darwin')) {
+    const script = `
+set -eu
+backup="$1"
+target="$2"
+next="$2.rollback.$$"
+trap 'rm -f "$next"' EXIT
+cp -p "$backup" "$next"
+mv -f "$next" "$target"
+`
+    await runElevatedScript(script, [backup.backupPath, backup.corePath], 30_000)
+    if (!backup.backupNeedsElevation) {
+      await rm(backup.backupPath, { force: true }).catch(() => {})
+    }
     return
   }
   await renameWithRetry(backup.backupPath, backup.corePath)
@@ -397,10 +477,11 @@ export async function rollbackCoreBinary(backup: CoreBackup): Promise<void> {
 
 export async function cleanupCoreBackup(backup: CoreBackup): Promise<void> {
   if (!backup.backupPath) return
-  if (backup.usedElevation && process.platform === 'linux') {
-    await execFileAsync('pkexec', ['rm', '-f', backup.backupPath], { timeout: 15_000 }).catch(
-      () => {}
-    )
+  if (
+    backup.backupNeedsElevation &&
+    (process.platform === 'linux' || process.platform === 'darwin')
+  ) {
+    await runElevatedScript('rm -f "$1"', [backup.backupPath], 15_000).catch(() => {})
     return
   }
   await rm(backup.backupPath, { force: true }).catch(() => {})

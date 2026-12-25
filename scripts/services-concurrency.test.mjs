@@ -723,3 +723,77 @@ test('mihomoApi.groupSnapshot retries on mid-fetch runtimeRevision change and fi
     ['Proxy']
   )
 })
+
+test('ssid.ts does not clobber global mode on undefined SSID startup or unrelated pauseSSID edits', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    ssid.stopSSIDCheck()
+  })
+
+  let patchCalls = 0
+  state.appConfig.pauseSSID = ['OfficeWiFi']
+  state.controled.mode = 'global'
+  state.ssidStdout = ''
+  state.applyCoreConfigPatch = async (patch) => {
+    patchCalls++
+    state.controled.mode = patch.mode
+  }
+
+  // Startup with undefined SSID must not overwrite global -> rule.
+  await ssid.startSSIDCheck()
+  assert.equal(patchCalls, 0)
+  assert.equal(state.controled.mode, 'global')
+
+  // Editing pauseSSID while still disconnected (undefined SSID) must not overwrite global -> rule.
+  state.appConfig.pauseSSID = ['OfficeWiFi', 'CafeWiFi']
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 0)
+  assert.equal(state.controled.mode, 'global')
+
+  // Same on a non-matching Wi-Fi after connecting.
+  state.ssidStdout = 'HomeWiFi\n'
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 1)
+  assert.equal(state.controled.mode, 'rule')
+  // User manually switches to global while on HomeWiFi.
+  state.controled.mode = 'global'
+  // Adding another unrelated SSID must not flip global -> rule.
+  state.appConfig.pauseSSID = ['OfficeWiFi', 'CafeWiFi', 'OtherWiFi']
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 1)
+  assert.equal(state.controled.mode, 'global')
+})
+
+test('gistApi.ts propagates rejection to all coalesced uploadRuntimeConfig callers', async () => {
+  state.gists = []
+  state.runtimeConfigStr = 'v1'
+  let postCalls = 0
+  const firstStarted = Promise.withResolvers()
+  const releaseFirst = Promise.withResolvers()
+  state.gistAxios = {
+    get: async () => {
+      if (postCalls === 1) throw new Error('network down')
+      return { data: [] }
+    },
+    post: async (_url, body) => {
+      postCalls++
+      firstStarted.resolve()
+      await releaseFirst.promise
+      return { data: { id: 'gist-1', description: body.description, html_url: 'https://x' } }
+    },
+    patch: async () => ({ data: {} })
+  }
+
+  const first = gistApi.uploadRuntimeConfig()
+  await firstStarted.promise
+  const second = gistApi.uploadRuntimeConfig()
+  const third = gistApi.uploadRuntimeConfig()
+  assert.equal(second, third)
+
+  releaseFirst.resolve()
+  await first
+  await assert.rejects(second, /network down/)
+  await assert.rejects(third, /network down/)
+})

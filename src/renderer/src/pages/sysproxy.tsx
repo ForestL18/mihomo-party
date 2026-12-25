@@ -135,6 +135,8 @@ const Sysproxy: React.FC = () => {
       alert(e)
     } finally {
       await mutateAppConfig()
+      window.electron.ipcRenderer.send('updateTrayMenu')
+      window.electron.ipcRenderer.send('updateFloatingWindow')
       setSaving(false)
     }
   }

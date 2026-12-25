@@ -153,8 +153,8 @@ const ShortcutInput: React.FC<{
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (!saving) setInputValue(value)
-  }, [value, saving])
+    setInputValue(value)
+  }, [value])
 
   const parseShortcut = (
     event: KeyboardEvent,
