@@ -44,7 +44,11 @@ const Override: React.FC = () => {
   const [importing, setImporting] = useState(false)
   const [fileOver, setFileOver] = useState(false)
   const [url, setUrl] = useState('')
-  const sensors = useSensors(useSensor(PointerSensor))
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 5 }
+    })
+  )
   const handleImport = async (): Promise<void> => {
     if (importing) return
     setImporting(true)
