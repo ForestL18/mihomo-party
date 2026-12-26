@@ -32,7 +32,12 @@ const WebdavConfig: React.FC = () => {
   const inFlightPatchRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
-    if (appConfig && !timerRef.current && inFlightCountRef.current === 0) {
+    if (
+      appConfig &&
+      !timerRef.current &&
+      inFlightCountRef.current === 0 &&
+      !lastPatchFailedRef.current
+    ) {
       setWebdav({
         webdavUrl: appConfig.webdavUrl,
         webdavUsername: appConfig.webdavUsername,

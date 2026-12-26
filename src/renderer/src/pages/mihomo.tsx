@@ -667,7 +667,7 @@ const Mihomo: React.FC = () => {
               return (
                 <div key={index} className="flex mb-2">
                   <Input
-                    disabled={index === 0}
+                    isDisabled={index === 0}
                     size="sm"
                     fullWidth
                     placeholder={t('mihomo.ipSegment.placeholder')}

@@ -296,7 +296,7 @@ const Profiles: React.FC = () => {
                 </Button>
                 <Checkbox
                   className="whitespace-nowrap"
-                  checked={useProxy}
+                  isSelected={useProxy}
                   onValueChange={setUseProxy}
                 >
                   {t('profiles.useProxy')}

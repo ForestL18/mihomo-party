@@ -46,8 +46,26 @@ export async function checkSSID(): Promise<void> {
     const { pauseSSID = [] } = await getAppConfig()
     if (!ssidActive || epoch !== ssidEpoch) return
     if (pauseSSID.length === 0) {
-      lastPauseSSIDKey = undefined
-      lastPaused = false
+      if (!lastPaused) {
+        lastPauseSSIDKey = undefined
+        return
+      }
+      const mode = (await getControledMihomoConfig()).mode
+      if (!ssidActive || epoch !== ssidEpoch) return
+      if (mode === 'direct') {
+        await applyCoreConfigPatch({ mode: 'rule' })
+        if (!ssidActive || epoch !== ssidEpoch) return
+        lastSSID = undefined
+        lastPauseSSIDKey = undefined
+        lastPaused = false
+        mainWindow?.webContents.send('controledMihomoConfigUpdated')
+        mainWindow?.webContents.send('groupsUpdated')
+        ipcMain.emit('updateTrayMenu')
+      } else {
+        lastSSID = undefined
+        lastPauseSSIDKey = undefined
+        lastPaused = false
+      }
       return
     }
     const modeBefore = (await getControledMihomoConfig()).mode
@@ -56,8 +74,26 @@ export async function checkSSID(): Promise<void> {
     const { pauseSSID: latestPauseSSID = [] } = await getAppConfig()
     if (!ssidActive || epoch !== ssidEpoch) return
     if (latestPauseSSID.length === 0) {
-      lastPauseSSIDKey = undefined
-      lastPaused = false
+      if (!lastPaused) {
+        lastPauseSSIDKey = undefined
+        return
+      }
+      const modeAfter = (await getControledMihomoConfig()).mode
+      if (!ssidActive || epoch !== ssidEpoch) return
+      if (modeAfter === modeBefore && modeAfter === 'direct') {
+        await applyCoreConfigPatch({ mode: 'rule' })
+        if (!ssidActive || epoch !== ssidEpoch) return
+        lastSSID = undefined
+        lastPauseSSIDKey = undefined
+        lastPaused = false
+        mainWindow?.webContents.send('controledMihomoConfigUpdated')
+        mainWindow?.webContents.send('groupsUpdated')
+        ipcMain.emit('updateTrayMenu')
+      } else {
+        lastSSID = undefined
+        lastPauseSSIDKey = undefined
+        lastPaused = false
+      }
       return
     }
     const pauseKey = JSON.stringify(latestPauseSSID)

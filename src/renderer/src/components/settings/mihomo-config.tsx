@@ -3,6 +3,7 @@ import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
 import { Button, Input, Select, SelectItem, Switch } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
+import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import {
   getGistUrl,
   patchAppConfig as patchAppConfigIpc,
@@ -17,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 const MihomoConfig: React.FC = () => {
   const { t } = useTranslation()
   const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
+  const { mutateControledMihomoConfig } = useControledMihomoConfig()
   const {
     diffWorkDir = false,
     controlDns = true,
@@ -71,6 +73,10 @@ const MihomoConfig: React.FC = () => {
       setTokenInput(githubToken)
     }
   }, [appConfig, githubToken])
+  const pauseSSIDKey = JSON.stringify(pauseSSID)
+  useEffect(() => {
+    setPauseSSIDInput(pauseSSID)
+  }, [pauseSSIDKey])
   const urlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const uaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const urlPendingRef = useRef<string | undefined>(undefined)
@@ -366,7 +372,7 @@ const MihomoConfig: React.FC = () => {
             } catch (e) {
               alert(e)
             } finally {
-              await mutateAppConfig()
+              await Promise.all([mutateAppConfig(), mutateControledMihomoConfig()])
               restartingCountRef.current--
               if (restartingCountRef.current === 0) setRestarting(false)
             }
@@ -387,7 +393,7 @@ const MihomoConfig: React.FC = () => {
             } catch (e) {
               alert(e)
             } finally {
-              await mutateAppConfig()
+              await Promise.all([mutateAppConfig(), mutateControledMihomoConfig()])
               restartingCountRef.current--
               if (restartingCountRef.current === 0) setRestarting(false)
             }
@@ -404,7 +410,7 @@ const MihomoConfig: React.FC = () => {
         />
       </SettingItem>
       <SettingItem title={t('mihomo.pauseSSID.title')}>
-        {pauseSSIDInput.join('') !== pauseSSID.join('') && (
+        {JSON.stringify(pauseSSIDInput) !== pauseSSIDKey && (
           <Button
             data-keep-window
             size="sm"

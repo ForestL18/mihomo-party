@@ -349,3 +349,135 @@ function main(config) {
   assert.equal(JSON.parse(logs[0]).custom_id, '9007199254740993')
   assert.equal(typeof BigInt.prototype.toJSON, 'undefined')
 })
+
+test('map keys preserve raw unquoted literals and enforce canonical duplicate checks', () => {
+  const input = `
+proxy-providers:
+  010:
+    type: http
+tuic-server:
+  users:
+    01234567: 01234567
+hosts:
+  010: 1.1.1.1
+  8: 2.2.2.2
+bool-keys:
+  True: 1
+  true: 2
+null-key:
+  ~ : val
+`
+  const parsed = parseMihomoYaml(input)
+  assert.equal(parsed['proxy-providers']['010'].type, 'http')
+  assert.equal(parsed['tuic-server'].users['01234567'], '01234567')
+  assert.equal(parsed.hosts['010'], '1.1.1.1')
+  assert.equal(parsed.hosts['8'], '2.2.2.2')
+  assert.equal(parsed['bool-keys'].True, 1)
+  assert.equal(parsed['bool-keys'].true, 2)
+  assert.equal(parsed['null-key'][''], 'val')
+
+  assert.throws(() => parseMihomoYaml('hosts:\n  010: 1.1.1.1\n  "010": 2.2.2.2\n'), /unique/i)
+  assert.throws(() => parseMihomoYaml('a: 1\n"a": 2\n'), /unique/i)
+  assert.throws(() => parseMihomoYaml('~: 1\nnull: 2\n'), /unique/i)
+})
+
+test('scalar/sequence aliases and section-level merge keys stay isolated without mutating anchors', () => {
+  const input = `
+p: &p 443
+sid: &sid 01234567
+sec: &sec 0077
+p_list: &pl
+  - 80
+  - 0443
+raw-num: *sid
+raw-list: *pl
+secret: *sec
+proxies:
+  - name: n1
+    type: vless
+    port: *p
+    password: *sec
+    reality-opts:
+      short-id: *sid
+sniffer:
+  sniff:
+    TLS:
+      ports: *pl
+dns_tpl: &dt
+  fake-ip-filter-mode: 010
+  cache-algorithm: 0755
+dns_tpl2: &dt2
+  enhanced-mode: 0053
+dns:
+  <<: [*dt, *dt2]
+h_base: &hb
+  010: 1.1.1.1
+hosts:
+  <<: *hb
+  8: 2.2.2.2
+`
+  const parsed = parseMihomoYaml(input)
+  assert.equal(parsed['raw-num'], 342391)
+  assert.deepEqual(parsed['raw-list'], [80, 291])
+  assert.equal(parsed.secret, '0077')
+  assert.equal(parsed.proxies[0].port, 443)
+  assert.equal(parsed.proxies[0].password, '0077')
+  assert.equal(parsed.proxies[0]['reality-opts']['short-id'], '01234567')
+  assert.deepEqual(parsed.sniffer.sniff.TLS.ports, ['80', '0443'])
+  assert.equal(parsed.dns_tpl['fake-ip-filter-mode'], 8)
+  assert.equal(parsed.dns_tpl['cache-algorithm'], 493)
+  assert.equal(parsed.dns_tpl2['enhanced-mode'], 43)
+  assert.equal(parsed.dns['fake-ip-filter-mode'], '010')
+  assert.equal(parsed.dns['cache-algorithm'], '0755')
+  assert.equal(parsed.dns['enhanced-mode'], '0053')
+  assert.equal(parsed.h_base['010'], '1.1.1.1')
+  assert.equal(parsed.hosts['010'], '1.1.1.1')
+  assert.equal(parsed.hosts['8'], '2.2.2.2')
+
+  // Cyclic merge alias must fail cleanly without stack overflow.
+  assert.throws(() => parseMihomoYaml('a: &a\n  <<: *a\n'))
+})
+
+test('expanded Mihomo string fields preserve raw unquoted scalars including listeners[].users', () => {
+  const input = `
+lan-allowed-ips:
+  - 0127
+tun:
+  inet4-address:
+    - 010
+  route-exclude-address:
+    - 0192
+dns:
+  cache-algorithm: 0755
+proxies:
+  - name: p1
+    type: vless
+    obfs-param: 0123
+    short-id:
+      - 0123
+      - 0456
+listeners:
+  - name: l1
+    type: socks
+    listen: 0080
+    proxy: 01
+    rule: 02
+    users:
+      - username: 001
+        password: 002
+        id: 123
+`
+  const parsed = parseMihomoYaml(input)
+  assert.deepEqual(parsed['lan-allowed-ips'], ['0127'])
+  assert.deepEqual(parsed.tun['inet4-address'], ['010'])
+  assert.deepEqual(parsed.tun['route-exclude-address'], ['0192'])
+  assert.equal(parsed.dns['cache-algorithm'], '0755')
+  assert.equal(parsed.proxies[0]['obfs-param'], '0123')
+  assert.deepEqual(parsed.proxies[0]['short-id'], ['0123', '0456'])
+  assert.equal(parsed.listeners[0].listen, '0080')
+  assert.equal(parsed.listeners[0].proxy, '01')
+  assert.equal(parsed.listeners[0].rule, '02')
+  assert.equal(parsed.listeners[0].users[0].username, '001')
+  assert.equal(parsed.listeners[0].users[0].password, '002')
+  assert.equal(parsed.listeners[0].users[0].id, 123)
+})

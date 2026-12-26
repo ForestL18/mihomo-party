@@ -127,13 +127,17 @@ const ProfileCard: React.FC<Props> = (props) => {
                     <Button
                       isIconOnly
                       size="sm"
-                      disabled={updating}
+                      isDisabled={updating}
                       variant="light"
                       color="default"
                       onPress={async () => {
+                        if (updating) return
                         setUpdating(true)
-                        await addProfileItem(info)
-                        setUpdating(false)
+                        try {
+                          await addProfileItem(info)
+                        } finally {
+                          setUpdating(false)
+                        }
                       }}
                     >
                       <IoMdRefresh

@@ -766,6 +766,85 @@ test('ssid.ts does not clobber global mode on undefined SSID startup or unrelate
   assert.equal(state.controled.mode, 'global')
 })
 
+test('ssid.ts restores rule mode when clearing the last pauseSSID entry while paused', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    ssid.stopSSIDCheck()
+  })
+
+  let patchCalls = 0
+  let failNext = false
+  state.appConfig.pauseSSID = ['CorpWiFi']
+  state.controled.mode = 'rule'
+  state.ssidStdout = 'CorpWiFi\n'
+  state.applyCoreConfigPatch = async (patch) => {
+    patchCalls++
+    if (failNext) {
+      failNext = false
+      throw new Error('transient failure')
+    }
+    state.controled.mode = patch.mode
+  }
+
+  await ssid.startSSIDCheck()
+  assert.equal(state.controled.mode, 'direct')
+  assert.equal(patchCalls, 1)
+
+  // Clearing the last pauseSSID entry while paused should restore rule mode;
+  // a transient failure must keep lastPaused=true so the next tick retries.
+  state.events.length = 0
+  failNext = true
+  state.appConfig.pauseSSID = []
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 2)
+  assert.equal(state.controled.mode, 'direct')
+  assert.equal(state.events.length, 0)
+
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 3)
+  assert.equal(state.controled.mode, 'rule')
+  assert.ok(state.events.includes('send:controledMihomoConfigUpdated'))
+  assert.ok(state.events.includes('send:groupsUpdated'))
+  assert.ok(state.events.includes('ipc:updateTrayMenu'))
+
+  // Once restored, subsequent ticks with empty pauseSSID do nothing.
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 3)
+
+  // If the user manually switched away from direct while paused, clearing pauseSSID must not clobber it.
+  state.appConfig.pauseSSID = ['CorpWiFi']
+  await ssid.checkSSID()
+  assert.equal(state.controled.mode, 'direct')
+  assert.equal(patchCalls, 4)
+  state.controled.mode = 'global'
+  state.appConfig.pauseSSID = []
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 4)
+  assert.equal(state.controled.mode, 'global')
+
+  // Clearing pauseSSID mid-flight during getCurrentSSID() must still restore direct -> rule.
+  state.appConfig.pauseSSID = ['CorpWiFi']
+  await ssid.checkSSID()
+  assert.equal(state.controled.mode, 'direct')
+  assert.equal(patchCalls, 5)
+  state.appConfig.pauseSSID = ['CorpWiFi', 'CafeWiFi']
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  state.ssidStdout = (cb) => {
+    entered.resolve()
+    release.promise.then(() => cb(null, { stdout: 'CorpWiFi\n' }))
+  }
+  const pending = ssid.checkSSID()
+  await entered.promise
+  state.appConfig.pauseSSID = []
+  release.resolve()
+  await pending
+  assert.equal(patchCalls, 6)
+  assert.equal(state.controled.mode, 'rule')
+})
+
 test('gistApi.ts propagates rejection to all coalesced uploadRuntimeConfig callers', async () => {
   state.gists = []
   state.runtimeConfigStr = 'v1'

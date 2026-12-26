@@ -89,13 +89,22 @@ const SubStoreConfig: React.FC = () => {
       })
     }, 500)
   }
-  const [subStoreBackendSyncCronValue, setSubStoreBackendSyncCronValue] =
-    useState(subStoreBackendSyncCron)
-  const [subStoreBackendDownloadCronValue, setSubStoreBackendDownloadCronValue] = useState(
-    subStoreBackendDownloadCron
-  )
-  const [subStoreBackendUploadCronValue, setSubStoreBackendUploadCronValue] =
-    useState(subStoreBackendUploadCron)
+  const syncCron = subStoreBackendSyncCron ?? ''
+  const downloadCron = subStoreBackendDownloadCron ?? ''
+  const uploadCron = subStoreBackendUploadCron ?? ''
+  const [subStoreBackendSyncCronValue, setSubStoreBackendSyncCronValue] = useState(syncCron)
+  const [subStoreBackendDownloadCronValue, setSubStoreBackendDownloadCronValue] =
+    useState(downloadCron)
+  const [subStoreBackendUploadCronValue, setSubStoreBackendUploadCronValue] = useState(uploadCron)
+  useEffect(() => {
+    setSubStoreBackendSyncCronValue(syncCron)
+  }, [syncCron])
+  useEffect(() => {
+    setSubStoreBackendDownloadCronValue(downloadCron)
+  }, [downloadCron])
+  useEffect(() => {
+    setSubStoreBackendUploadCronValue(uploadCron)
+  }, [uploadCron])
   return (
     <SettingCard title={t('substore.title')}>
       <SettingItem title={t('substore.enable')} divider={useSubStore}>
@@ -188,7 +197,7 @@ const SubStoreConfig: React.FC = () => {
               </SettingItem>
               <SettingItem title={t('substore.sync.title')} divider>
                 <div className="flex w-[60%] gap-2">
-                  {subStoreBackendSyncCronValue !== subStoreBackendSyncCron && (
+                  {subStoreBackendSyncCronValue !== syncCron && (
                     <Button
                       data-keep-window
                       size="sm"
@@ -228,7 +237,7 @@ const SubStoreConfig: React.FC = () => {
               </SettingItem>
               <SettingItem title={t('substore.restore.title')} divider>
                 <div className="flex w-[60%] gap-2">
-                  {subStoreBackendDownloadCronValue !== subStoreBackendDownloadCron && (
+                  {subStoreBackendDownloadCronValue !== downloadCron && (
                     <Button
                       data-keep-window
                       size="sm"
@@ -268,7 +277,7 @@ const SubStoreConfig: React.FC = () => {
               </SettingItem>
               <SettingItem title={t('substore.backup.title')}>
                 <div className="flex w-[60%] gap-2">
-                  {subStoreBackendUploadCronValue !== subStoreBackendUploadCron && (
+                  {subStoreBackendUploadCronValue !== uploadCron && (
                     <Button
                       data-keep-window
                       size="sm"

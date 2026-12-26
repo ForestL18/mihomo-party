@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import {
+  isAlias,
   isMap,
   isScalar,
   isSeq,
+  Pair,
   parseDocument,
   Scalar,
   stringify,
+  visit,
+  YAMLMap,
+  YAMLSeq,
   type CollectionTag,
   type Document,
   type ScalarTag,
@@ -16,6 +21,7 @@ const INT64_MIN = -(1n << 63n)
 const UINT64_MAX = (1n << 64n) - 1n
 const SAFE_INT_MIN = BigInt(Number.MIN_SAFE_INTEGER)
 const SAFE_INT_MAX = BigInt(Number.MAX_SAFE_INTEGER)
+const MAX_ALIAS_COUNT = 3000
 
 function parseIntV3(str: string, radix: 2 | 8 | 10 | 16): number | bigint | string {
   const clean = str.replace(/_/g, '')
@@ -151,15 +157,18 @@ const TOP_LEVEL_STRING_KEYS = new Set([
   'vmess-config'
 ])
 
+const TOP_LEVEL_SEQ_KEYS = new Set(['lan-allowed-ips', 'lan-disallowed-ips', 'skip-auth-prefixes'])
+
 const SECTION_SCALAR_KEYS: Record<string, Set<string>> = {
   dns: new Set([
     'listen',
     'enhanced-mode',
     'fake-ip-range',
     'fake-ip-range6',
-    'fake-ip-filter-mode'
+    'fake-ip-filter-mode',
+    'cache-algorithm'
   ]),
-  tun: new Set(['device', 'stack', 'congestion-controller']),
+  tun: new Set(['device', 'stack', 'congestion-controller', 'inet4-address', 'inet6-address']),
   ntp: new Set(['server']),
   'geox-url': new Set(['geoip', 'mmdb', 'asn', 'geosite']),
   tls: new Set(['certificate', 'private-key', 'client-auth-type', 'client-auth-cert', 'ech-key']),
@@ -170,6 +179,14 @@ const SECTION_SCALAR_KEYS: Record<string, Set<string>> = {
 const SECTION_SEQ_KEYS: Record<string, Set<string>> = {
   tun: new Set([
     'dns-hijack',
+    'route-address',
+    'route-exclude-address',
+    'inet4-address',
+    'inet6-address',
+    'inet4-route-address',
+    'inet6-route-address',
+    'inet4-route-exclude-address',
+    'inet6-route-exclude-address',
     'include-interface',
     'exclude-interface',
     'include-uid-range',
@@ -214,6 +231,13 @@ const ANY_DEPTH_STRING_KEYS = new Set([
   'pre-shared-key',
   'obfs-password',
   'obfs_password',
+  'obfs-param',
+  'protocol-param',
+  'seed',
+  'listen',
+  'proxy',
+  'rule',
+  'auth',
   'auth-str',
   'auth_str',
   'psk',
@@ -255,6 +279,9 @@ const ANY_DEPTH_SEQ_KEYS = new Set([
   'use',
   'host',
   'token',
+  'short-id',
+  'short_id',
+  'short-ids',
   'rules',
   'authentication',
   'nameserver',
@@ -285,105 +312,310 @@ function getKeyName(keyNode: unknown): string | undefined {
   return undefined
 }
 
-function preserveScalar(node: unknown): void {
-  if (
+function isMergeKeyNode(node: unknown): boolean {
+  return isScalar(node) && typeof node.value === 'symbol' && node.value.description === '<<'
+}
+
+function isPreservablePlainScalar(node: unknown): node is Scalar {
+  return (
     isScalar(node) &&
     node.type === Scalar.PLAIN &&
     !node.tag &&
     node.value !== null &&
     typeof node.value !== 'string' &&
+    typeof node.value !== 'symbol' &&
     typeof node.source === 'string' &&
     node.source.length > 0
-  ) {
-    node.value = node.source
-    node.format = undefined
-  }
+  )
 }
 
-function preserveSeqScalars(node: unknown): void {
-  if (!isSeq(node)) return
-  for (const item of node.items) {
-    preserveScalar(item)
-  }
+function canonicalMapKey(node: unknown): unknown {
+  if (!isScalar(node)) return node
+  const value = node.value
+  if (typeof value === 'symbol') return value
+  if (isPreservablePlainScalar(node)) return node.source
+  return value
 }
 
-function preserveStringOrSeq(node: unknown): void {
-  preserveScalar(node)
-  preserveSeqScalars(node)
+function cloneMapShallow(map: YAMLMap): YAMLMap {
+  const cloned = new YAMLMap()
+  cloned.items = map.items.map((p) => new Pair(p.key, p.value))
+  return cloned
 }
 
-function preserveMapStringValues(node: unknown): void {
-  if (!isMap(node)) return
-  for (const pair of node.items) {
-    preserveStringOrSeq(pair.value)
-  }
+function cloneSeqShallow(seq: YAMLSeq): YAMLSeq {
+  const cloned = new YAMLSeq()
+  cloned.items = [...seq.items]
+  return cloned
+}
+
+function buildAliasTargets(doc: Document): WeakMap<object, unknown> {
+  const targets = new WeakMap<object, unknown>()
+  const latestAnchors = new Map<string, unknown>()
+  visit(doc, {
+    Node: (_key, node) => {
+      if (isAlias(node)) {
+        const target = latestAnchors.get(node.source)
+        if (target !== undefined) targets.set(node, target)
+      } else if (node && typeof node === 'object' && 'anchor' in node && node.anchor) {
+        latestAnchors.set(node.anchor, node)
+      }
+    }
+  })
+  return targets
+}
+
+interface PreserveSeqResult {
+  node: unknown
+  target?: object
+  clonedFromAlias: boolean
 }
 
 function preserveMihomoStringScalars(doc: Document): void {
-  const visited = new WeakSet<object>()
+  const aliasTargets = buildAliasTargets(doc)
+  let aliasExpansions = 0
 
-  const walk = (node: unknown, path: string[]): void => {
-    if (!node || typeof node !== 'object') return
-    if (visited.has(node)) return
-    visited.add(node)
+  const resolveAlias = (alias: object): unknown => {
+    aliasExpansions++
+    if (aliasExpansions > MAX_ALIAS_COUNT) {
+      throw new Error('Excessive alias count')
+    }
+    return aliasTargets.get(alias)
+  }
 
+  const preserveScalarNode = (node: unknown, inClone: boolean): unknown => {
+    if (isAlias(node)) {
+      const resolved = resolveAlias(node)
+      return isPreservablePlainScalar(resolved) ? new Scalar(resolved.source) : node
+    }
+    if (isPreservablePlainScalar(node)) {
+      if (inClone) {
+        return new Scalar(node.source)
+      }
+      node.value = node.source
+      node.format = undefined
+      return node
+    }
+    return node
+  }
+
+  const preserveSeqScalarsNode = (node: unknown, inClone: boolean): PreserveSeqResult => {
+    if (isAlias(node)) {
+      const resolved = resolveAlias(node)
+      if (!isSeq(resolved)) {
+        return { node, clonedFromAlias: false }
+      }
+      const cloned = new YAMLSeq()
+      cloned.items = resolved.items.map((item) => preserveScalarNode(item, true))
+      return { node: cloned, target: resolved, clonedFromAlias: true }
+    }
     if (isSeq(node)) {
-      for (const item of node.items) {
-        walk(item, path)
+      const targetSeq = inClone ? cloneSeqShallow(node) : node
+      for (let i = 0; i < targetSeq.items.length; i++) {
+        targetSeq.items[i] = preserveScalarNode(targetSeq.items[i], inClone)
+      }
+      return { node: targetSeq, clonedFromAlias: false }
+    }
+    return { node, clonedFromAlias: false }
+  }
+
+  const preserveStringOrSeqNode = (node: unknown, inClone: boolean): unknown => {
+    if (isAlias(node)) {
+      const resolved = resolveAlias(node)
+      if (isPreservablePlainScalar(resolved)) {
+        return new Scalar(resolved.source)
+      }
+      if (isSeq(resolved)) {
+        const cloned = new YAMLSeq()
+        cloned.items = resolved.items.map((item) => preserveScalarNode(item, true))
+        return cloned
+      }
+      return node
+    }
+    if (isPreservablePlainScalar(node)) {
+      return preserveScalarNode(node, inClone)
+    }
+    if (isSeq(node)) {
+      return preserveSeqScalarsNode(node, inClone).node
+    }
+    return node
+  }
+
+  const descend = (child: unknown, nextPath: string[], parentInClone: boolean): unknown => {
+    if (isAlias(child)) {
+      const target = resolveAlias(child)
+      if (target && typeof target === 'object' && !ancestors.has(target)) {
+        if (isMap(target)) {
+          const cloned = cloneMapShallow(target)
+          ancestors.add(target)
+          try {
+            walk(cloned, nextPath, true)
+          } finally {
+            ancestors.delete(target)
+          }
+          return cloned
+        }
+        if (isSeq(target)) {
+          const cloned = cloneSeqShallow(target)
+          ancestors.add(target)
+          try {
+            walk(cloned, nextPath, true)
+          } finally {
+            ancestors.delete(target)
+          }
+          return cloned
+        }
+      }
+      return child
+    }
+    if (isMap(child) || isSeq(child)) {
+      if (ancestors.has(child)) return child
+      const nextNode = parentInClone
+        ? isMap(child)
+          ? cloneMapShallow(child)
+          : cloneSeqShallow(child)
+        : child
+      ancestors.add(child)
+      try {
+        walk(nextNode, nextPath, parentInClone)
+      } finally {
+        ancestors.delete(child)
+      }
+      return nextNode
+    }
+    return child
+  }
+
+  const descendMerge = (val: unknown, path: string[], inClone: boolean): unknown => {
+    if (isAlias(val)) {
+      const target = resolveAlias(val)
+      if (target && typeof target === 'object' && !ancestors.has(target)) {
+        if (isMap(target)) {
+          const cloned = cloneMapShallow(target)
+          ancestors.add(target)
+          try {
+            walk(cloned, path, true)
+          } finally {
+            ancestors.delete(target)
+          }
+          return cloned
+        }
+        if (isSeq(target)) {
+          const cloned = cloneSeqShallow(target)
+          ancestors.add(target)
+          try {
+            for (let i = 0; i < cloned.items.length; i++) {
+              cloned.items[i] = descendMerge(cloned.items[i], path, true)
+            }
+          } finally {
+            ancestors.delete(target)
+          }
+          return cloned
+        }
+      }
+      return val
+    }
+    if (isMap(val)) {
+      if (ancestors.has(val)) return val
+      const nextNode = inClone ? cloneMapShallow(val) : val
+      ancestors.add(val)
+      try {
+        walk(nextNode, path, inClone)
+      } finally {
+        ancestors.delete(val)
+      }
+      return nextNode
+    }
+    if (isSeq(val)) {
+      if (ancestors.has(val)) return val
+      const nextNode = inClone ? cloneSeqShallow(val) : val
+      ancestors.add(val)
+      try {
+        for (let i = 0; i < nextNode.items.length; i++) {
+          nextNode.items[i] = descendMerge(nextNode.items[i], path, inClone)
+        }
+      } finally {
+        ancestors.delete(val)
+      }
+      return nextNode
+    }
+    return val
+  }
+
+  const ancestors = new Set<object>()
+
+  const walk = (node: unknown, path: string[], inClone: boolean): void => {
+    if (isSeq(node)) {
+      const nextPath = [...path, '[]']
+      for (let i = 0; i < node.items.length; i++) {
+        node.items[i] = descend(node.items[i], nextPath, inClone)
       }
       return
     }
 
     if (!isMap(node)) return
 
+    const isStringOrSeqMap =
+      (path.length === 1 && path[0] === 'hosts') ||
+      (path.length === 2 && path[0] === 'dns' && path[1] === 'nameserver-policy') ||
+      (path.length === 2 && path[0] === 'tuic-server' && path[1] === 'users') ||
+      (path.length > 0 && ANY_DEPTH_MAP_KEYS.has(path[path.length - 1]))
+    const isSeqMap = path.length === 1 && path[0] === 'sub-rules'
+
     for (const pair of node.items) {
+      if (isMergeKeyNode(pair.key)) {
+        pair.value = descendMerge(pair.value, path, inClone)
+        continue
+      }
+
+      pair.key = preserveScalarNode(pair.key, inClone)
       const key = getKeyName(pair.key)
-      const val = pair.value
+
+      if (isStringOrSeqMap) {
+        pair.value = preserveStringOrSeqNode(pair.value, inClone)
+        continue
+      }
+      if (isSeqMap) {
+        pair.value = preserveSeqScalarsNode(pair.value, inClone).node
+        continue
+      }
       if (!key) {
-        walk(val, path)
+        pair.value = descend(pair.value, path, inClone)
         continue
       }
 
       if (path.length === 0) {
         if (TOP_LEVEL_STRING_KEYS.has(key)) {
-          preserveScalar(val)
+          pair.value = preserveScalarNode(pair.value, inClone)
           continue
         }
-        if (key === 'hosts') {
-          preserveMapStringValues(val)
-          continue
-        }
-        if (key === 'sub-rules' && isMap(val)) {
-          for (const subPair of val.items) {
-            preserveSeqScalars(subPair.value)
-          }
+        if (TOP_LEVEL_SEQ_KEYS.has(key)) {
+          pair.value = preserveSeqScalarsNode(pair.value, inClone).node
           continue
         }
       } else if (path.length === 1) {
         const section = path[0]
-        if (SECTION_SCALAR_KEYS[section]?.has(key)) {
-          preserveScalar(val)
+        const secScalar = SECTION_SCALAR_KEYS[section]?.has(key) ?? false
+        const secSeq = SECTION_SEQ_KEYS[section]?.has(key) ?? false
+        if (secScalar && secSeq) {
+          pair.value = preserveStringOrSeqNode(pair.value, inClone)
           continue
         }
-        if (SECTION_SEQ_KEYS[section]?.has(key)) {
-          preserveSeqScalars(val)
+        if (secScalar) {
+          pair.value = preserveScalarNode(pair.value, inClone)
           continue
         }
-        if (section === 'dns' && key === 'nameserver-policy') {
-          preserveMapStringValues(val)
-          continue
-        }
-        if (section === 'tuic-server' && key === 'users') {
-          preserveMapStringValues(val)
+        if (secSeq) {
+          pair.value = preserveSeqScalarsNode(pair.value, inClone).node
           continue
         }
       } else if (path.length === 2 && path[0] === 'dns' && path[1] === 'fallback-filter') {
         if (key === 'geoip-code') {
-          preserveScalar(val)
+          pair.value = preserveScalarNode(pair.value, inClone)
           continue
         }
         if (key === 'geosite' || key === 'ipcidr' || key === 'domain') {
-          preserveSeqScalars(val)
+          pair.value = preserveSeqScalarsNode(pair.value, inClone).node
           continue
         }
       } else if (
@@ -392,46 +624,64 @@ function preserveMihomoStringScalars(doc: Document): void {
         path[1] === 'sniff' &&
         key === 'ports'
       ) {
-        preserveSeqScalars(val)
+        pair.value = preserveSeqScalarsNode(pair.value, inClone).node
+        continue
+      } else if (path.length > 0 && path[path.length - 1] === 'ech-opts' && key === 'config') {
+        pair.value = preserveScalarNode(pair.value, inClone)
         continue
       }
 
-      if (key === 'ech-opts' && isMap(val)) {
-        for (const echPair of val.items) {
-          if (getKeyName(echPair.key) === 'config') {
-            preserveScalar(echPair.value)
+      const wantScalar = ANY_DEPTH_STRING_KEYS.has(key)
+      const wantSeq = ANY_DEPTH_SEQ_KEYS.has(key)
+      if (wantScalar && wantSeq) {
+        pair.value = preserveStringOrSeqNode(pair.value, inClone)
+      } else if (wantScalar) {
+        pair.value = preserveScalarNode(pair.value, inClone)
+      } else if (wantSeq) {
+        const seqRes = preserveSeqScalarsNode(pair.value, inClone)
+        pair.value = seqRes.node
+        if (
+          seqRes.clonedFromAlias &&
+          isSeq(pair.value) &&
+          seqRes.target &&
+          !ancestors.has(seqRes.target)
+        ) {
+          ancestors.add(seqRes.target)
+          try {
+            walk(pair.value, [...path, key], true)
+          } finally {
+            ancestors.delete(seqRes.target)
           }
+          continue
         }
-        continue
       }
 
-      if (ANY_DEPTH_MAP_KEYS.has(key)) {
-        preserveMapStringValues(val)
-      }
-      if (ANY_DEPTH_STRING_KEYS.has(key)) {
-        preserveScalar(val)
-      }
-      if (ANY_DEPTH_SEQ_KEYS.has(key)) {
-        preserveSeqScalars(val)
-      }
-
-      walk(val, [...path, key])
+      pair.value = descend(pair.value, [...path, key], inClone)
     }
   }
 
-  walk(doc.contents, [])
+  if (doc.contents && typeof doc.contents === 'object') {
+    ancestors.add(doc.contents)
+    try {
+      walk(doc.contents, [], false)
+    } finally {
+      ancestors.delete(doc.contents)
+    }
+  }
 }
 
 export function parseMihomoYaml<T = unknown>(content: string): T {
   const doc = parseDocument(content, {
     merge: true,
-    customTags: mihomoCustomTags
+    customTags: mihomoCustomTags,
+    uniqueKeys: (a, b) =>
+      a === b || (isScalar(a) && isScalar(b) && canonicalMapKey(a) === canonicalMapKey(b))
   })
   if (doc.errors.length > 0) {
     throw doc.errors[0]
   }
   preserveMihomoStringScalars(doc)
-  return doc.toJS({ maxAliasCount: 3000 }) as T
+  return doc.toJS({ maxAliasCount: MAX_ALIAS_COUNT }) as T
 }
 
 export function stringifyMihomoYaml(value: unknown): string {
