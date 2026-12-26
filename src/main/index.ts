@@ -5,10 +5,25 @@ import { setWindowCollection } from './core/mihomoApi'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerIpcMainHandlers } from './utils/ipc'
 import windowStateKeeper from 'electron-window-state'
-import { app, shell, BrowserWindow, Menu, dialog, Notification, powerMonitor } from 'electron'
+import {
+  app,
+  shell,
+  BrowserWindow,
+  Menu,
+  dialog,
+  Notification,
+  powerMonitor,
+  ipcMain
+} from 'electron'
 import { addProfileItem, getAppConfig, patchAppConfig } from './config'
 import { quitWithoutCore, startOrResumeCore, stopCore } from './core/manager'
-import { disableSysProxySync, pauseSysProxyRetry, triggerSysProxy } from './sys/sysproxy'
+import {
+  disableSysProxySync,
+  pauseSysProxyRetry,
+  scheduleWinSysProxyVerify,
+  syncWinSysProxyState,
+  triggerSysProxy
+} from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
 import { createTray, hideDockIcon, showDockIcon } from './resolve/tray'
 import { init } from './utils/init'
@@ -32,7 +47,43 @@ import i18next from 'i18next'
 
 let quitTimeout: NodeJS.Timeout | null = null
 let sysProxyDisabled = false
+let sessionGuardWindow: BrowserWindow | null = null
 export let mainWindow: BrowserWindow | null = null
+
+function notifySysProxyStateChanged(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('appConfigUpdated')
+  }
+  ipcMain.emit('updateTrayMenu')
+  ipcMain.emit('updateFloatingWindow')
+}
+
+// Keep a lightweight hidden window on Windows so WM_ENDSESSION / session-end
+// still fires after releaseIdleWindow destroys mainWindow.
+function ensureSessionGuardWindow(): void {
+  if (process.platform !== 'win32') return
+  if (sessionGuardWindow && !sessionGuardWindow.isDestroyed()) return
+  sessionGuardWindow = new BrowserWindow({
+    show: false,
+    width: 0,
+    height: 0,
+    skipTaskbar: true,
+    focusable: false,
+    webPreferences: {
+      sandbox: true
+    }
+  })
+  sessionGuardWindow.on('session-end', () => {
+    if (!sysProxyDisabled) {
+      disableSysProxySync()
+      sysProxyDisabled = true
+    }
+    void quitSafely()
+  })
+  sessionGuardWindow.once('closed', () => {
+    sessionGuardWindow = null
+  })
+}
 
 function canPromptUAC(): boolean {
   try {
@@ -282,6 +333,7 @@ if (gotTheLock) {
   app.whenReady().then(async () => {
     // Set app user model id for windows
     electronApp.setAppUserModelId('party.mihomo.app')
+    ensureSessionGuardWindow()
 
     try {
       await initPromise
@@ -308,7 +360,17 @@ if (gotTheLock) {
       // A failed takeover must leave the previous owner's system proxy alone.
       const { sysProxy } = await getAppConfig()
       if (await quitting) return
-      await triggerSysProxy(sysProxy.enable).catch(() => {})
+      if (sysProxy.enable) {
+        try {
+          await triggerSysProxy(true)
+          scheduleWinSysProxyVerify(notifySysProxyStateChanged)
+        } catch {
+          await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+          notifySysProxyStateChanged()
+        }
+      } else {
+        await triggerSysProxy(false).catch(() => {})
+      }
       if (await quitting) return
       void initProfileUpdater(resumed).catch((error) => {
         dialog.showErrorBox(i18next.t('common.error.initFailed'), String(error))
@@ -321,6 +383,9 @@ if (gotTheLock) {
         app.exit(1)
         return
       }
+      await triggerSysProxy(false).catch(() => disableSysProxySync())
+      await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+      notifySysProxyStateChanged()
     } finally {
       startupReady.resolve()
     }
@@ -517,6 +582,7 @@ async function createWindowInternal(restoring = false): Promise<void> {
     cancelIdle()
     setWindowCollection(true)
     showDockIcon()
+    void syncWinSysProxyState(notifySysProxyStateChanged).catch(() => {})
   })
 
   win.on('close', async (event) => {

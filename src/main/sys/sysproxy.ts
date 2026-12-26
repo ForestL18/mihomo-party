@@ -10,18 +10,27 @@ import axios from 'axios'
 
 let defaultBypass: string[]
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
+let verifySysProxyTimers: NodeJS.Timeout[] = []
 let sysProxyRetryPaused = false
 let proxyPending = Promise.resolve()
 const helperSocketPath = '/tmp/mihomo-party-helper.sock'
 const RUN_ONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
 const RUN_ONCE_NAME = 'MihomoPartyResetSysProxy'
+const INTERNET_SETTINGS_KEY =
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+
+function escapePsSingleQuote(str: string): string {
+  return str.replace(/'/g, "''")
+}
 
 function setRunOnceResetGuard(): void {
   if (process.platform !== 'win32') return
   try {
     const sysproxyExe = path.join(resourcesFilesDir(), 'sysproxy.exe')
-    const appExeName = path.basename(exePath())
-    const cmd = `conhost.exe --headless cmd.exe /S /C "tasklist /FI "IMAGENAME eq ${appExeName}" /NH | find /I "${appExeName}" >nul || "${sysproxyExe}" set 1"`
+    const appProcName = path.basename(exePath(), path.extname(exePath()))
+    const psScript = `if (-not (Get-Process -Name '${escapePsSingleQuote(appProcName)}' -ErrorAction SilentlyContinue)) { & '${escapePsSingleQuote(sysproxyExe)}' set 1 }`
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64')
+    const cmd = `conhost.exe --headless powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encoded}`
     execFileSync(
       'reg',
       ['add', RUN_ONCE_KEY, '/v', RUN_ONCE_NAME, '/t', 'REG_SZ', '/d', cmd, '/f'],
@@ -90,11 +99,97 @@ function queueSysProxy<T>(action: () => Promise<T>): Promise<T> {
   return change
 }
 
+function clearVerifySysProxyTimers(): void {
+  for (const timer of verifySysProxyTimers) {
+    clearTimeout(timer)
+  }
+  verifySysProxyTimers = []
+}
+
+function isLocalLoopbackHost(host?: string): boolean {
+  const normalized = (host || '').trim().toLowerCase()
+  return !normalized || normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
+}
+
+export function queryWinSysProxyActive(mode: SysProxyMode = 'manual'): boolean | null {
+  if (process.platform !== 'win32') return null
+  try {
+    const valueName = mode === 'auto' ? 'AutoConfigURL' : 'ProxyEnable'
+    const stdout = execFileSync('reg', ['query', INTERNET_SETTINGS_KEY, '/v', valueName], {
+      encoding: 'utf8',
+      windowsHide: true
+    })
+    if (typeof stdout !== 'string') return null
+    if (mode === 'auto') {
+      return /AutoConfigURL\s+REG_(?:EXPAND_)?SZ\s+\S+/i.test(stdout)
+    }
+    const match = stdout.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i)
+    return match ? parseInt(match[1], 16) !== 0 : false
+  } catch (error) {
+    const status = (error as { status?: number })?.status
+    if (status === 1) return false
+    return null
+  }
+}
+
+export function scheduleWinSysProxyVerify(onStateChanged?: () => void): void {
+  if (process.platform !== 'win32' || sysProxyRetryPaused) return
+  clearVerifySysProxyTimers()
+  // Guard against a delayed Explorer RunOnce pass (often 10-20s after logon on
+  // Windows 11) either racing startup or consuming the newly written RunOnce key.
+  for (const delayMs of [3000, 8000, 15000, 30000]) {
+    const timer = setTimeout(() => {
+      verifySysProxyTimers = verifySysProxyTimers.filter((t) => t !== timer)
+      if (sysProxyRetryPaused) return
+      void queueSysProxy(async () => {
+        if (sysProxyRetryPaused) return
+        const { sysProxy } = await getAppConfig()
+        if (!sysProxy?.enable) return
+        const active = queryWinSysProxyActive(sysProxy.mode || 'manual')
+        if (active === false) {
+          try {
+            await applySysProxy(true)
+          } catch {
+            await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+            onStateChanged?.()
+          }
+          return
+        }
+        if (active === true) {
+          // Restore RunOnce guard if Explorer already consumed it during logon.
+          setRunOnceResetGuard()
+        }
+      }).catch(() => {})
+    }, delayMs)
+    verifySysProxyTimers.push(timer)
+  }
+}
+
+export function syncWinSysProxyState(onStateChanged?: () => void): Promise<void> {
+  if (process.platform !== 'win32' || sysProxyRetryPaused || verifySysProxyTimers.length > 0) {
+    return Promise.resolve()
+  }
+  return queueSysProxy(async () => {
+    if (sysProxyRetryPaused || verifySysProxyTimers.length > 0) return
+    const { sysProxy } = await getAppConfig()
+    if (!sysProxy?.enable) return
+    const active = queryWinSysProxyActive(sysProxy.mode || 'manual')
+    if (active !== false) return
+    await stopPacServer().catch(() => {})
+    clearRunOnceResetGuard()
+    await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+    onStateChanged?.()
+  })
+}
+
 export function pauseSysProxyRetry(paused: boolean): void {
   sysProxyRetryPaused = paused
-  if (paused && triggerSysProxyTimer) {
-    clearTimeout(triggerSysProxyTimer)
-    triggerSysProxyTimer = null
+  if (paused) {
+    if (triggerSysProxyTimer) {
+      clearTimeout(triggerSysProxyTimer)
+      triggerSysProxyTimer = null
+    }
+    clearVerifySysProxyTimers()
   }
 }
 
@@ -153,10 +248,13 @@ async function applySysProxy(enable: boolean): Promise<void> {
     triggerSysProxyTimer = null
   }
   if (!enable) {
+    clearVerifySysProxyTimers()
     await disableSysProxy()
     return
   }
-  if (net.isOnline()) {
+  const { sysProxy } = await getAppConfig()
+  const canApplyOffline = process.platform === 'win32' && isLocalLoopbackHost(sysProxy?.host)
+  if (net.isOnline() || canApplyOffline) {
     await disableSysProxy()
     await enableSysProxy()
   } else if (!sysProxyRetryPaused) {
