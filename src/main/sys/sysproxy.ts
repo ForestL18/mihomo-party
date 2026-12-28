@@ -2,15 +2,16 @@ import { triggerAutoProxy, triggerManualProxy } from '@mihomo-party/sysproxy'
 import { getAppConfig, getControledMihomoConfig, patchAppConfig } from '../config'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { promisify } from 'util'
-import { execFile, execFileSync } from 'child_process'
+import { ChildProcess, execFile, execFileSync, spawn } from 'child_process'
 import path from 'path'
-import { exePath, resourcesFilesDir } from '../utils/dirs'
+import { resourcesFilesDir } from '../utils/dirs'
 import { net } from 'electron'
 import axios from 'axios'
 
 let defaultBypass: string[]
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
-let verifySysProxyTimers: NodeJS.Timeout[] = []
+let watchSyncTimer: NodeJS.Timeout | null = null
+let sysProxyHolder: ChildProcess | null = null
 let sysProxyRetryPaused = false
 let proxyPending = Promise.resolve()
 const helperSocketPath = '/tmp/mihomo-party-helper.sock'
@@ -18,19 +19,14 @@ const RUN_ONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnc
 const RUN_ONCE_NAME = 'MihomoPartyResetSysProxy'
 const INTERNET_SETTINGS_KEY =
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
-
-function escapePsSingleQuote(str: string): string {
-  return str.replace(/'/g, "''")
-}
+const OWNER_MUTEX_NAME = 'Local\\MihomoPartySysProxyOwner'
+const OP_MUTEX_NAME = 'Local\\MihomoPartySysProxyOp'
 
 function setRunOnceResetGuard(): void {
   if (process.platform !== 'win32') return
   try {
     const sysproxyExe = path.join(resourcesFilesDir(), 'sysproxy.exe')
-    const appProcName = path.basename(exePath(), path.extname(exePath()))
-    const psScript = `if (-not (Get-Process -Name '${escapePsSingleQuote(appProcName)}' -ErrorAction SilentlyContinue)) { & '${escapePsSingleQuote(sysproxyExe)}' set 1 }`
-    const encoded = Buffer.from(psScript, 'utf16le').toString('base64')
-    const cmd = `conhost.exe --headless powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encoded}`
+    const cmd = `conhost.exe --headless "${sysproxyExe}" boot-guard --owner-mutex "${OWNER_MUTEX_NAME}" --op-mutex "${OP_MUTEX_NAME}" --autorun auto --autorun-task mihomo-party --wait-party 15s`
     execFileSync(
       'reg',
       ['add', RUN_ONCE_KEY, '/v', RUN_ONCE_NAME, '/t', 'REG_SZ', '/d', cmd, '/f'],
@@ -99,13 +95,6 @@ function queueSysProxy<T>(action: () => Promise<T>): Promise<T> {
   return change
 }
 
-function clearVerifySysProxyTimers(): void {
-  for (const timer of verifySysProxyTimers) {
-    clearTimeout(timer)
-  }
-  verifySysProxyTimers = []
-}
-
 function isLocalLoopbackHost(host?: string): boolean {
   const normalized = (host || '').trim().toLowerCase()
   return !normalized || normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
@@ -132,45 +121,98 @@ export function queryWinSysProxyActive(mode: SysProxyMode = 'manual'): boolean |
   }
 }
 
-export function scheduleWinSysProxyVerify(onStateChanged?: () => void): void {
-  if (process.platform !== 'win32' || sysProxyRetryPaused) return
-  clearVerifySysProxyTimers()
-  // Guard against a delayed Explorer RunOnce pass (often 10-20s after logon on
-  // Windows 11) either racing startup or consuming the newly written RunOnce key.
-  for (const delayMs of [3000, 8000, 15000, 30000]) {
-    const timer = setTimeout(() => {
-      verifySysProxyTimers = verifySysProxyTimers.filter((t) => t !== timer)
-      if (sysProxyRetryPaused) return
-      void queueSysProxy(async () => {
-        if (sysProxyRetryPaused) return
-        const { sysProxy } = await getAppConfig()
-        if (!sysProxy?.enable) return
-        const active = queryWinSysProxyActive(sysProxy.mode || 'manual')
-        if (active === false) {
-          try {
-            await applySysProxy(true)
-          } catch {
-            await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
-            onStateChanged?.()
-          }
-          return
+export function startWinSysProxyHolder(onStateChanged?: () => void): Promise<void> {
+  if (process.platform !== 'win32' || sysProxyRetryPaused) {
+    return Promise.resolve()
+  }
+  if (sysProxyHolder && !sysProxyHolder.killed && sysProxyHolder.exitCode === null) {
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(readyTimer)
+      resolve()
+    }
+    const readyTimer = setTimeout(finish, 3000)
+
+    let child: ChildProcess
+    try {
+      child = spawn(
+        path.join(resourcesFilesDir(), 'sysproxy.exe'),
+        [
+          'hold',
+          '--owner-mutex',
+          OWNER_MUTEX_NAME,
+          '--parent-pid',
+          String(process.pid),
+          '--watch'
+        ],
+        {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore']
         }
-        if (active === true) {
-          // Restore RunOnce guard if Explorer already consumed it during logon.
-          setRunOnceResetGuard()
+      )
+    } catch {
+      finish()
+      return
+    }
+    sysProxyHolder = child
+
+    let buffer = ''
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      buffer += chunk.toString()
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      for (const raw of lines) {
+        const line = raw.trim()
+        if (line === 'ready') {
+          finish()
+        } else if (line === 'update' && !sysProxyRetryPaused) {
+          if (watchSyncTimer) clearTimeout(watchSyncTimer)
+          watchSyncTimer = setTimeout(() => {
+            watchSyncTimer = null
+            void syncWinSysProxyState(onStateChanged).catch(() => {})
+          }, 300)
         }
-      }).catch(() => {})
-    }, delayMs)
-    verifySysProxyTimers.push(timer)
+      }
+    })
+
+    child.once('error', () => {
+      if (sysProxyHolder === child) sysProxyHolder = null
+      finish()
+    })
+    child.once('exit', () => {
+      if (sysProxyHolder === child) sysProxyHolder = null
+      finish()
+    })
+  })
+}
+
+export function stopWinSysProxyHolder(): void {
+  if (watchSyncTimer) {
+    clearTimeout(watchSyncTimer)
+    watchSyncTimer = null
+  }
+  const child = sysProxyHolder
+  sysProxyHolder = null
+  if (child && !child.killed && child.exitCode === null) {
+    try {
+      child.kill()
+    } catch {
+      // ignore
+    }
   }
 }
 
 export function syncWinSysProxyState(onStateChanged?: () => void): Promise<void> {
-  if (process.platform !== 'win32' || sysProxyRetryPaused || verifySysProxyTimers.length > 0) {
+  if (process.platform !== 'win32' || sysProxyRetryPaused) {
     return Promise.resolve()
   }
   return queueSysProxy(async () => {
-    if (sysProxyRetryPaused || verifySysProxyTimers.length > 0) return
+    if (sysProxyRetryPaused) return
     const { sysProxy } = await getAppConfig()
     if (!sysProxy?.enable) return
     const active = queryWinSysProxyActive(sysProxy.mode || 'manual')
@@ -189,7 +231,10 @@ export function pauseSysProxyRetry(paused: boolean): void {
       clearTimeout(triggerSysProxyTimer)
       triggerSysProxyTimer = null
     }
-    clearVerifySysProxyTimers()
+    if (watchSyncTimer) {
+      clearTimeout(watchSyncTimer)
+      watchSyncTimer = null
+    }
   }
 }
 
@@ -248,7 +293,6 @@ async function applySysProxy(enable: boolean): Promise<void> {
     triggerSysProxyTimer = null
   }
   if (!enable) {
-    clearVerifySysProxyTimers()
     await disableSysProxy()
     return
   }
@@ -280,7 +324,10 @@ async function enableSysProxy(): Promise<void> {
           try {
             await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
               'pac',
-              `http://${host || '127.0.0.1'}:${pacPort}/pac`
+              '--url',
+              `http://${host || '127.0.0.1'}:${pacPort}/pac`,
+              '--op-mutex',
+              OP_MUTEX_NAME
             ])
           } catch {
             triggerAutoProxy(true, `http://${host || '127.0.0.1'}:${pacPort}/pac`)
@@ -304,9 +351,13 @@ async function enableSysProxy(): Promise<void> {
         if (process.platform === 'win32') {
           try {
             await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
-              'global',
+              'proxy',
+              '--server',
               `${host || '127.0.0.1'}:${port}`,
-              bypass.join(';')
+              '--bypass',
+              bypass.join(';'),
+              '--op-mutex',
+              OP_MUTEX_NAME
             ])
           } catch {
             triggerManualProxy(true, host || '127.0.0.1', port, bypass.join(','))
@@ -337,7 +388,11 @@ async function disableSysProxy(): Promise<void> {
   const execFilePromise = promisify(execFile)
   if (process.platform === 'win32') {
     try {
-      await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), ['set', '1'])
+      await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
+        'disable',
+        '--op-mutex',
+        OP_MUTEX_NAME
+      ])
     } catch {
       triggerAutoProxy(false, '')
       triggerManualProxy(false, '', 0, '')

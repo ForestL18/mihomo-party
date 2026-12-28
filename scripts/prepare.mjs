@@ -268,10 +268,16 @@ const resolveEnableLoopback = () =>
     file: 'enableLoopback.exe',
     downloadURL: `https://github.com/Kuingsmile/uwp-tool/releases/download/latest/enableLoopback.exe`
   })
+const SYSPROXY_VERSION = 'v0.0.1'
+const SYSPROXY_MAP = {
+  'win32-x64': 'sysproxy-windows-amd64-v3.exe',
+  'win32-ia32': 'sysproxy-windows-386.exe',
+  'win32-arm64': 'sysproxy-windows-arm64.exe'
+}
 const resolveSysproxy = () =>
   resolveResource({
     file: 'sysproxy.exe',
-    downloadURL: `https://github.com/ForestL18/sysproxy/raw/refs/heads/release/${arch}/sysproxy.exe`
+    downloadURL: `https://github.com/ForestL18/sysproxy-go/releases/download/${SYSPROXY_VERSION}/${SYSPROXY_MAP[`${platform}-${arch}`]}`
   })
 const resolveMihomoHelper = () =>
   resolveResource({

@@ -20,7 +20,8 @@ import { quitWithoutCore, startOrResumeCore, stopCore } from './core/manager'
 import {
   disableSysProxySync,
   pauseSysProxyRetry,
-  scheduleWinSysProxyVerify,
+  startWinSysProxyHolder,
+  stopWinSysProxyHolder,
   syncWinSysProxyState,
   triggerSysProxy
 } from './sys/sysproxy'
@@ -299,6 +300,7 @@ async function shutdown(): Promise<boolean> {
     await triggerSysProxy(false).catch(() => disableSysProxySync())
     sysProxyDisabled = true
   }
+  stopWinSysProxyHolder()
   runQuitAction()
   app.exit()
   return true
@@ -358,12 +360,12 @@ if (gotTheLock) {
     try {
       const resumed = await startOrResumeCore()
       // A failed takeover must leave the previous owner's system proxy alone.
+      await startWinSysProxyHolder(notifySysProxyStateChanged)
       const { sysProxy } = await getAppConfig()
       if (await quitting) return
       if (sysProxy.enable) {
         try {
           await triggerSysProxy(true)
-          scheduleWinSysProxyVerify(notifySysProxyStateChanged)
         } catch {
           await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
           notifySysProxyStateChanged()

@@ -40,6 +40,7 @@ const mocks = {
   child_process: `
     export const execFileSync = (...args) => globalThis.proxyFixture?.execSync?.(...args)
     export const execFile = (_file, args, done) => globalThis.proxyFixture.exec(args, done)
+    export const spawn = (...args) => globalThis.proxyFixture?.spawn?.(...args)
   `,
   '@electron-toolkit/utils': 'export const is = {}',
   express: 'export default {}',
@@ -111,7 +112,10 @@ function proxyFixture(t) {
     await server.stopPacServer()
   })
   const state = { online: true, calls: [] }
-  state.exec = ([command, value], done) => {
+  state.exec = (args, done) => {
+    const command = args[0]
+    const urlIdx = args.indexOf('--url')
+    const value = urlIdx >= 0 ? args[urlIdx + 1] : args[1]
     const finish = () => {
       state.calls.push(command)
       state.url = command === 'pac' ? value : undefined
@@ -126,7 +130,7 @@ function proxyFixture(t) {
   return state
 }
 
-for (const step of ['set', 'pac']) {
+for (const step of ['disable', 'pac']) {
   test('a later disable wins even when sysproxy delays ' + step, async (t) => {
     const state = proxyFixture(t)
     state.entered = Promise.withResolvers()
@@ -137,7 +141,7 @@ for (const step of ['set', 'pac']) {
     await new Promise((resolve) => setImmediate(resolve))
     finish()
     await Promise.all([enabling, disabling])
-    assert.deepEqual(state.calls, ['set', 'pac', 'set'])
+    assert.deepEqual(state.calls, ['disable', 'pac', 'disable'])
     assert.equal(state.url, undefined)
     assert.equal(server.pacPort, 0)
   })
@@ -156,7 +160,7 @@ test('an offline retry cannot undo a newer disable', async (t) => {
   state.online = true
   t.mock.timers.tick(6000)
   await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(state.calls, ['set'])
+  assert.deepEqual(state.calls, ['disable'])
   assert.equal(server.pacPort, 0)
 })
 
@@ -293,7 +297,7 @@ test('refreshSysProxyIfEnabled does not re-enable proxy after concurrent disable
   }
 
   state.entered = Promise.withResolvers()
-  state.delay = 'set'
+  state.delay = 'disable'
   const disabling = sysproxy.setSysProxyEnabled(false)
   const finish = await state.entered.promise
   const refreshing = sysproxy.refreshSysProxyIfEnabled()
@@ -307,7 +311,7 @@ test('refreshSysProxyIfEnabled does not re-enable proxy after concurrent disable
   await sysproxy.setSysProxyEnabled(true)
   state.calls.length = 0
   await sysproxy.refreshSysProxyIfEnabled()
-  assert.deepEqual(state.calls, ['set', 'pac'])
+  assert.deepEqual(state.calls, ['disable', 'pac'])
   assert.ok(server.pacPort > 0)
   await sysproxy.setSysProxyEnabled(false)
 })
@@ -400,13 +404,12 @@ test('Windows loopback system proxy applies immediately even when net.isOnline()
   })
   state.online = false
   await triggerSysProxy(true)
-  assert.deepEqual(state.calls, ['set', 'global'])
+  assert.deepEqual(state.calls, ['disable', 'proxy'])
 })
 
-test('scheduleWinSysProxyVerify re-enables Windows proxy if clobbered by RunOnce, or syncs UI off on failure', async (t) => {
+test('syncWinSysProxyState syncs appConfig.sysProxy.enable to false when Windows proxy is externally disabled', async (t) => {
   const sysproxy = await import('../src/main/sys/sysproxy.ts')
   const state = proxyFixture(t)
-  t.mock.timers.enable({ apis: ['setTimeout'] })
   globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
   let notifyCount = 0
   t.after(() => {
@@ -423,7 +426,7 @@ test('scheduleWinSysProxyVerify re-enables Windows proxy if clobbered by RunOnce
     }
   }
 
-  let regProxyEnable = '0x0'
+  let regProxyEnable = '0x1'
   state.execSync = (cmd, args) => {
     if (cmd === 'reg' && args[0] === 'query') {
       return `\r\n    ProxyEnable    REG_DWORD    ${regProxyEnable}\r\n`
@@ -431,24 +434,11 @@ test('scheduleWinSysProxyVerify re-enables Windows proxy if clobbered by RunOnce
     return ''
   }
 
-  sysproxy.scheduleWinSysProxyVerify(() => {
+  await sysproxy.syncWinSysProxyState(() => {
     notifyCount++
   })
-  t.mock.timers.tick(3000)
-  await new Promise((resolve) => setImmediate(resolve))
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(state.calls, ['set', 'global'])
   assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
   assert.equal(notifyCount, 0)
-
-  // Once active, later verify ticks do not re-apply sysproxy.exe, and after all
-  // startup verify timers finish, syncWinSysProxyState syncs UI off if externally disabled.
-  regProxyEnable = '0x1'
-  state.calls.length = 0
-  t.mock.timers.tick(30_000)
-  await new Promise((resolve) => setImmediate(resolve))
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(state.calls, [])
 
   regProxyEnable = '0x0'
   await sysproxy.syncWinSysProxyState(() => {
