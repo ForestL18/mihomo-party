@@ -13,7 +13,7 @@ import {
   patchControledAndRestart,
   refreshSysProxyIfEnabled,
   restartCore,
-  startSubStoreBackendServer
+  restartSubStoreBackendIfRunning
 } from '@renderer/utils/ipc'
 import React, { useState } from 'react'
 import InterfaceModal from '@renderer/components/mihomo/interface-modal'
@@ -23,6 +23,13 @@ import { useTranslation } from 'react-i18next'
 const CoreMap = {
   mihomo: 'mihomo.stableVersion',
   'mihomo-alpha': 'mihomo.alphaVersion'
+}
+
+function parsePortInput(value: string): number | null {
+  if (!/^\d+$/.test(value)) return null
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65535) return null
+  return parsed
 }
 
 const Mihomo: React.FC = () => {
@@ -62,11 +69,12 @@ const Mihomo: React.FC = () => {
   const { 'store-selected': storeSelected, 'store-fake-ip': storeFakeIp } = profile
 
   const [safePathsInput, setSafePathsInput] = useState(safePaths)
-  const [mixedPortInput, setMixedPortInput] = useState(mixedPort)
-  const [socksPortInput, setSocksPortInput] = useState(socksPort)
-  const [httpPortInput, setHttpPortInput] = useState(httpPort)
-  const [redirPortInput, setRedirPortInput] = useState(redirPort)
-  const [tproxyPortInput, setTproxyPortInput] = useState(tproxyPort)
+  const [maxLogDaysInput, setMaxLogDaysInput] = useState(maxLogDays.toString())
+  const [mixedPortInput, setMixedPortInput] = useState(mixedPort.toString())
+  const [socksPortInput, setSocksPortInput] = useState(socksPort.toString())
+  const [httpPortInput, setHttpPortInput] = useState(httpPort.toString())
+  const [redirPortInput, setRedirPortInput] = useState(redirPort.toString())
+  const [tproxyPortInput, setTproxyPortInput] = useState(tproxyPort.toString())
   const [externalControllerInput, setExternalControllerInput] = useState(externalController)
   const [secretInput, setSecretInput] = useState(secret)
   const [lanAllowedIpsInput, setLanAllowedIpsInput] = useState(lanAllowedIps)
@@ -77,6 +85,12 @@ const Mihomo: React.FC = () => {
   const [savingMixedPort, setSavingMixedPort] = useState(false)
   const [lanOpen, setLanOpen] = useState(false)
 
+  const parsedMixedPort = parsePortInput(mixedPortInput)
+  const parsedSocksPort = parsePortInput(socksPortInput)
+  const parsedHttpPort = parsePortInput(httpPortInput)
+  const parsedRedirPort = parsePortInput(redirPortInput)
+  const parsedTproxyPort = parsePortInput(tproxyPortInput)
+
   const lanAllowedIpsKey = JSON.stringify(lanAllowedIps)
   const lanDisallowedIpsKey = JSON.stringify(lanDisallowedIps)
   const authenticationKey = JSON.stringify(authentication)
@@ -86,19 +100,22 @@ const Mihomo: React.FC = () => {
     setSafePathsInput(safePaths)
   }, [safePaths])
   React.useEffect(() => {
-    setMixedPortInput(mixedPort)
+    setMaxLogDaysInput(maxLogDays.toString())
+  }, [maxLogDays])
+  React.useEffect(() => {
+    setMixedPortInput(mixedPort.toString())
   }, [mixedPort])
   React.useEffect(() => {
-    setSocksPortInput(socksPort)
+    setSocksPortInput(socksPort.toString())
   }, [socksPort])
   React.useEffect(() => {
-    setHttpPortInput(httpPort)
+    setHttpPortInput(httpPort.toString())
   }, [httpPort])
   React.useEffect(() => {
-    setRedirPortInput(redirPort)
+    setRedirPortInput(redirPort.toString())
   }, [redirPort])
   React.useEffect(() => {
-    setTproxyPortInput(tproxyPort)
+    setTproxyPortInput(tproxyPort.toString())
   }, [tproxyPort])
   React.useEffect(() => {
     setExternalControllerInput(externalController)
@@ -213,21 +230,21 @@ const Mihomo: React.FC = () => {
           </SettingItem>
           <SettingItem title={t('mihomo.mixedPort')} divider>
             <div className="flex">
-              {mixedPortInput !== mixedPort && (
+              {mixedPortInput !== mixedPort.toString() && (
                 <Button
                   data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
                   isLoading={savingMixedPort}
-                  isDisabled={savingMixedPort}
+                  isDisabled={savingMixedPort || parsedMixedPort === null}
                   onPress={async () => {
-                    if (savingMixedPort) return
+                    if (savingMixedPort || parsedMixedPort === null) return
                     setSavingMixedPort(true)
                     try {
-                      const ok = await onChangeNeedRestart({ 'mixed-port': mixedPortInput })
+                      const ok = await onChangeNeedRestart({ 'mixed-port': parsedMixedPort })
                       if (ok) {
-                        await startSubStoreBackendServer()
+                        await restartSubStoreBackendIfRunning()
                         await refreshSysProxyIfEnabled()
                       }
                     } catch (e) {
@@ -245,25 +262,25 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 type="number"
                 className="w-[100px]"
-                value={mixedPortInput.toString()}
+                value={mixedPortInput}
                 max={65535}
                 min={0}
-                onValueChange={(v) => {
-                  setMixedPortInput(parseInt(v))
-                }}
+                onValueChange={setMixedPortInput}
               />
             </div>
           </SettingItem>
           <SettingItem title={t('mihomo.socksPort')} divider>
             <div className="flex">
-              {socksPortInput !== socksPort && (
+              {socksPortInput !== socksPort.toString() && (
                 <Button
                   data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
+                  isDisabled={parsedSocksPort === null}
                   onPress={() => {
-                    onChangeNeedRestart({ 'socks-port': socksPortInput })
+                    if (parsedSocksPort === null) return
+                    onChangeNeedRestart({ 'socks-port': parsedSocksPort })
                   }}
                 >
                   {t('mihomo.confirm')}
@@ -274,25 +291,25 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 type="number"
                 className="w-[100px]"
-                value={socksPortInput.toString()}
+                value={socksPortInput}
                 max={65535}
                 min={0}
-                onValueChange={(v) => {
-                  setSocksPortInput(parseInt(v))
-                }}
+                onValueChange={setSocksPortInput}
               />
             </div>
           </SettingItem>
           <SettingItem title={t('mihomo.httpPort')} divider>
             <div className="flex">
-              {httpPortInput !== httpPort && (
+              {httpPortInput !== httpPort.toString() && (
                 <Button
                   data-keep-window
                   size="sm"
                   color="primary"
                   className="mr-2"
+                  isDisabled={parsedHttpPort === null}
                   onPress={() => {
-                    onChangeNeedRestart({ port: httpPortInput })
+                    if (parsedHttpPort === null) return
+                    onChangeNeedRestart({ port: parsedHttpPort })
                   }}
                 >
                   {t('mihomo.confirm')}
@@ -303,26 +320,26 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 type="number"
                 className="w-[100px]"
-                value={httpPortInput.toString()}
+                value={httpPortInput}
                 max={65535}
                 min={0}
-                onValueChange={(v) => {
-                  setHttpPortInput(parseInt(v))
-                }}
+                onValueChange={setHttpPortInput}
               />
             </div>
           </SettingItem>
           {platform !== 'win32' && (
             <SettingItem title={t('mihomo.redirPort')} divider>
               <div className="flex">
-                {redirPortInput !== redirPort && (
+                {redirPortInput !== redirPort.toString() && (
                   <Button
                     data-keep-window
                     size="sm"
                     color="primary"
                     className="mr-2"
+                    isDisabled={parsedRedirPort === null}
                     onPress={() => {
-                      onChangeNeedRestart({ 'redir-port': redirPortInput })
+                      if (parsedRedirPort === null) return
+                      onChangeNeedRestart({ 'redir-port': parsedRedirPort })
                     }}
                   >
                     {t('mihomo.confirm')}
@@ -333,12 +350,10 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   type="number"
                   className="w-[100px]"
-                  value={redirPortInput.toString()}
+                  value={redirPortInput}
                   max={65535}
                   min={0}
-                  onValueChange={(v) => {
-                    setRedirPortInput(parseInt(v))
-                  }}
+                  onValueChange={setRedirPortInput}
                 />
               </div>
             </SettingItem>
@@ -346,14 +361,16 @@ const Mihomo: React.FC = () => {
           {platform === 'linux' && (
             <SettingItem title="TProxy 端口" divider>
               <div className="flex">
-                {tproxyPortInput !== tproxyPort && (
+                {tproxyPortInput !== tproxyPort.toString() && (
                   <Button
                     data-keep-window
                     size="sm"
                     color="primary"
                     className="mr-2"
+                    isDisabled={parsedTproxyPort === null}
                     onPress={() => {
-                      onChangeNeedRestart({ 'tproxy-port': tproxyPortInput })
+                      if (parsedTproxyPort === null) return
+                      onChangeNeedRestart({ 'tproxy-port': parsedTproxyPort })
                     }}
                   >
                     {t('mihomo.confirm')}
@@ -364,12 +381,10 @@ const Mihomo: React.FC = () => {
                   size="sm"
                   type="number"
                   className="w-[100px]"
-                  value={tproxyPortInput.toString()}
+                  value={tproxyPortInput}
                   max={65535}
                   min={0}
-                  onValueChange={(v) => {
-                    setTproxyPortInput(parseInt(v))
-                  }}
+                  onValueChange={setTproxyPortInput}
                 />
               </div>
             </SettingItem>
@@ -467,7 +482,7 @@ const Mihomo: React.FC = () => {
           {allowLan && (
             <>
               <SettingItem title={t('mihomo.allowedIpSegments')}>
-                {lanAllowedIpsInput.join('') !== lanAllowedIps.join('') && (
+                {JSON.stringify(lanAllowedIpsInput) !== JSON.stringify(lanAllowedIps) && (
                   <Button
                     data-keep-window
                     size="sm"
@@ -518,7 +533,7 @@ const Mihomo: React.FC = () => {
               </div>
               <Divider className="mb-2" />
               <SettingItem title={t('mihomo.disallowedIpSegments')}>
-                {lanDisallowedIpsInput.join('') !== lanDisallowedIps.join('') && (
+                {JSON.stringify(lanDisallowedIpsInput) !== JSON.stringify(lanDisallowedIps) && (
                   <Button
                     data-keep-window
                     size="sm"
@@ -573,7 +588,7 @@ const Mihomo: React.FC = () => {
             </>
           )}
           <SettingItem title={t('mihomo.userVerification')}>
-            {authenticationInput.join('') !== authentication.join('') && (
+            {JSON.stringify(authenticationInput) !== JSON.stringify(authentication) && (
               <Button
                 data-keep-window
                 size="sm"
@@ -649,7 +664,7 @@ const Mihomo: React.FC = () => {
           </div>
           <Divider className="mb-2" />
           <SettingItem title={t('mihomo.skipAuthPrefixes')}>
-            {skipAuthPrefixesInput.join('') !== skipAuthPrefixes.join('') && (
+            {JSON.stringify(skipAuthPrefixesInput) !== JSON.stringify(skipAuthPrefixes) && (
               <Button
                 data-keep-window
                 size="sm"
@@ -822,10 +837,17 @@ const Mihomo: React.FC = () => {
             <Input
               size="sm"
               type="number"
+              min={1}
               className="w-[100px]"
-              value={maxLogDays.toString()}
+              value={maxLogDaysInput}
               onValueChange={(v) => {
-                patchAppConfig({ maxLogDays: parseInt(v) })
+                setMaxLogDaysInput(v)
+                if (/^\d+$/.test(v)) {
+                  const parsed = Number(v)
+                  if (Number.isSafeInteger(parsed) && parsed >= 1) {
+                    patchAppConfig({ maxLogDays: parsed })
+                  }
+                }
               }}
             />
           </SettingItem>

@@ -90,6 +90,7 @@ const BaseEditorImpl: React.FC<BaseEditorProps> = (props) => {
   const { value, readOnly = false, language, onChange } = props
 
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | undefined>(undefined)
+  const modelRef = useRef<monaco.editor.ITextModel | undefined>(undefined)
 
   const editorWillMount = (): void => {
     monacoInitialization()
@@ -98,19 +99,19 @@ const BaseEditorImpl: React.FC<BaseEditorProps> = (props) => {
   const editorDidMount = (editor: monaco.editor.IStandaloneCodeEditor): void => {
     editorRef.current = editor
 
+    const prevModel = editor.getModel()
     const uri = monaco.Uri.parse(`${nanoid()}.${language === 'yaml' ? 'clash' : ''}.${language}`)
     const model = monaco.editor.createModel(value, language, uri)
-    editorRef.current?.setModel(model)
+    editor.setModel(model)
+    modelRef.current = model
+    prevModel?.dispose()
   }
 
   useEffect(() => {
     return (): void => {
-      const editor = editorRef.current
-      if (editor) {
-        editor.getModel()?.dispose()
-        editor.dispose()
-        editorRef.current = undefined
-      }
+      modelRef.current?.dispose()
+      modelRef.current = undefined
+      editorRef.current = undefined
     }
   }, [])
 

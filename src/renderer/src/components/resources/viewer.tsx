@@ -2,7 +2,7 @@ import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, Button } from
 import React, { useEffect, useState } from 'react'
 import { BaseEditor } from '../base/base-editor'
 import { getFileStr, setFileStr } from '@renderer/utils/ipc'
-import yaml from 'js-yaml'
+import yaml from 'yaml'
 import { useTranslation } from 'react-i18next'
 type Language = 'yaml' | 'javascript' | 'css' | 'json' | 'text'
 
@@ -30,22 +30,26 @@ const Viewer: React.FC<Props> = (props) => {
         const fileContent =
           type === 'Inline' ? await getFileStr('config.yaml') : await getFileStr(path)
         if (cancelled) return
-        try {
-          const parsedYaml = yaml.load(fileContent)
-          if (privderType === 'proxy-providers') {
-            setCurrData(
-              yaml.dump({
-                proxies: parsedYaml['proxies']
-              })
-            )
-          } else {
-            setCurrData(
-              yaml.dump({
-                rules: parsedYaml[privderType][title].payload
-              })
-            )
+        if (type === 'Inline') {
+          try {
+            const parsedYaml = yaml.parse(fileContent)
+            if (privderType === 'proxy-providers') {
+              setCurrData(
+                yaml.stringify({
+                  proxies: parsedYaml?.['proxies']
+                })
+              )
+            } else {
+              setCurrData(
+                yaml.stringify({
+                  rules: parsedYaml?.[privderType]?.[title]?.payload
+                })
+              )
+            }
+          } catch {
+            setCurrData(fileContent)
           }
-        } catch {
+        } else {
           setCurrData(fileContent)
         }
         setLoaded(true)

@@ -30,12 +30,18 @@ const EditInfoModal: React.FC<Props> = (props) => {
   const { overrideConfig } = useOverrideConfig()
   const { items: overrideItems = [] } = overrideConfig || {}
   const [values, setValues] = useState(item)
+  const [intervalInput, setIntervalInput] = useState(item.interval?.toString() ?? '')
   const [saving, setSaving] = useState(false)
   const inputWidth = 'w-[400px] md:w-[400px] lg:w-[600px] xl:w-[800px]'
   const { t } = useTranslation()
 
+  const intervalValid =
+    values.type !== 'remote' ||
+    intervalInput === '' ||
+    (/^\d+$/.test(intervalInput) && Number.isSafeInteger(Number(intervalInput)))
+
   const onSave = async (): Promise<void> => {
-    if (saving) return
+    if (saving || !intervalValid) return
     setSaving(true)
     try {
       const updatedItem = {
@@ -105,10 +111,19 @@ const EditInfoModal: React.FC<Props> = (props) => {
                 <Input
                   size="sm"
                   type="number"
+                  min={0}
                   className={cn(inputWidth)}
-                  value={values.interval?.toString() ?? ''}
+                  value={intervalInput}
                   onValueChange={(v) => {
-                    setValues({ ...values, interval: parseInt(v) })
+                    setIntervalInput(v)
+                    if (v === '') {
+                      setValues({ ...values, interval: undefined })
+                    } else if (/^\d+$/.test(v)) {
+                      const parsed = Number(v)
+                      if (Number.isSafeInteger(parsed)) {
+                        setValues({ ...values, interval: parsed })
+                      }
+                    }
                   }}
                 />
               </SettingItem>
@@ -190,7 +205,13 @@ const EditInfoModal: React.FC<Props> = (props) => {
           <Button size="sm" variant="light" isDisabled={saving} onPress={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button size="sm" color="primary" isDisabled={saving} isLoading={saving} onPress={onSave}>
+          <Button
+            size="sm"
+            color="primary"
+            isDisabled={saving || !intervalValid}
+            isLoading={saving}
+            onPress={onSave}
+          >
             {t('common.save')}
           </Button>
         </ModalFooter>

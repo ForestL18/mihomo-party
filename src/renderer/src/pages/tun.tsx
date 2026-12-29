@@ -51,6 +51,7 @@ const Tun: React.FC = () => {
     dnsHijack,
     routeExcludeAddress
   })
+  const [mtuInput, setMtuInput] = useState(mtu.toString())
 
   React.useEffect(() => {
     if (controledMihomoConfig && !dirtyRef.current && !saving) {
@@ -66,8 +67,12 @@ const Tun: React.FC = () => {
         dnsHijack,
         routeExcludeAddress
       })
+      setMtuInput(mtu.toString())
     }
   }, [controledMihomoConfig, saving])
+
+  const parsedMtu = /^\d+$/.test(mtuInput) ? Number(mtuInput) : null
+  const mtuValid = parsedMtu !== null && Number.isSafeInteger(parsedMtu) && parsedMtu >= 1
 
   const setValues = (v: typeof values): void => {
     editVersionRef.current++
@@ -93,7 +98,7 @@ const Tun: React.FC = () => {
   }
 
   const onSave = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    if (saving) return
+    if (saving || !mtuValid) return
     const savedVersion = editVersionRef.current
     setSaving(true)
     try {
@@ -122,7 +127,7 @@ const Tun: React.FC = () => {
               className="app-nodrag"
               color="primary"
               isLoading={saving}
-              isDisabled={saving}
+              isDisabled={saving || !mtuValid}
               onPress={() =>
                 onSave({
                   tun: {
@@ -283,10 +288,21 @@ const Tun: React.FC = () => {
             <Input
               size="sm"
               type="number"
+              min={1}
               className="w-[100px]"
-              value={values.mtu.toString()}
+              value={mtuInput}
               onValueChange={(v) => {
-                setValues({ ...values, mtu: parseInt(v) })
+                setMtuInput(v)
+                if (/^\d+$/.test(v)) {
+                  const parsed = Number(v)
+                  if (Number.isSafeInteger(parsed) && parsed >= 1) {
+                    setValues({ ...values, mtu: parsed })
+                    return
+                  }
+                }
+                editVersionRef.current++
+                dirtyRef.current = true
+                setChanged(true)
               }}
             />
           </SettingItem>

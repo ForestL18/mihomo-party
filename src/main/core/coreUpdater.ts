@@ -253,10 +253,7 @@ export async function prepareCoreUpgrade(
         useProxy,
         signal,
         proxyAuth
-      ).catch((error) => {
-        if (signal?.aborted) throw error
-        return undefined
-      })
+      )
     : Promise.resolve(undefined)
 
   const [archiveData, checksumsText] = await Promise.all([archivePromise, checksumsPromise])
@@ -265,15 +262,16 @@ export async function prepareCoreUpgrade(
     throw new Error('Downloaded core archive is empty')
   }
 
-  if (checksumsText) {
-    const expectedHash = parseChecksum(checksumsText, assetName)
-    if (expectedHash) {
-      const actualHash = createHash('sha256').update(archiveBuffer).digest('hex')
-      if (actualHash !== expectedHash) {
-        throw new Error(
-          `Core archive checksum mismatch for ${assetName}: expected ${expectedHash}, got ${actualHash}`
-        )
-      }
+  if (spec.checksumsUrl) {
+    const expectedHash = checksumsText ? parseChecksum(checksumsText, assetName) : undefined
+    if (!expectedHash) {
+      throw new Error(`Core archive checksum entry not found for ${assetName}`)
+    }
+    const actualHash = createHash('sha256').update(archiveBuffer).digest('hex')
+    if (actualHash !== expectedHash) {
+      throw new Error(
+        `Core archive checksum mismatch for ${assetName}: expected ${expectedHash}, got ${actualHash}`
+      )
     }
   }
 
@@ -380,6 +378,14 @@ async function runElevatedSwap(
   corePath: string,
   backupPath: string
 ): Promise<void> {
+  const preservePerms =
+    process.platform === 'darwin'
+      ? `owner_group="$(stat -f '%u:%g' "$target")"
+  mode_octal="$(stat -f '%Mp%Lp' "$target")"
+  chown "$owner_group" "$next"
+  chmod "$mode_octal" "$next"`
+      : `chown --reference="$target" "$next"
+  chmod --reference="$target" "$next"`
   const script = `
 set -eu
 staged="$1"
@@ -389,9 +395,11 @@ next="$2.new.$$"
 swapped=0
 trap 'rm -f "$next"; if [ "$swapped" -eq 0 ]; then rm -f "$backup"; fi' EXIT
 cp "$staged" "$next"
-chmod 755 "$next"
 if [ -e "$target" ]; then
   cp -p "$target" "$backup"
+  ${preservePerms}
+else
+  chmod 755 "$next"
 fi
 mv -f "$next" "$target"
 swapped=1

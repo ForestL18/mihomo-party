@@ -42,14 +42,17 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
       mutate()
     }
     window.addEventListener('mihomo-core-changed', handleCoreChanged)
-    window.electron.ipcRenderer.on('coreUpdated', handleCoreChanged)
-    window.electron.ipcRenderer.on('mihomoMemory', (_e, info: IMihomoMemoryInfo) => {
-      setMem(info.inuse)
-    })
+    const offCoreUpdated = window.electron.ipcRenderer.on('coreUpdated', handleCoreChanged)
+    const offMemory = window.electron.ipcRenderer.on(
+      'mihomoMemory',
+      (_e, info: IMihomoMemoryInfo) => {
+        setMem(info.inuse)
+      }
+    )
     return (): void => {
       window.removeEventListener('mihomo-core-changed', handleCoreChanged)
-      window.electron.ipcRenderer.removeAllListeners('coreUpdated')
-      window.electron.ipcRenderer.removeAllListeners('mihomoMemory')
+      offCoreUpdated()
+      offMemory()
     }
   }, [])
 
@@ -92,12 +95,7 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
           className={`${match ? 'bg-primary' : 'hover:bg-primary/30'} ${isDragging ? 'scale-[0.97] tap-highlight-transparent' : ''}`}
         >
           <CardBody>
-            <div
-              ref={setNodeRef}
-              {...attributes}
-              {...listeners}
-              className="flex justify-between h-[32px]"
-            >
+            <div className="flex justify-between h-[32px]">
               <h3
                 className={`text-md font-bold leading-[32px] ${match ? 'text-primary-foreground' : 'text-foreground'} `}
               >

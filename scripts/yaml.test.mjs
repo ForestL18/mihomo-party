@@ -481,3 +481,33 @@ listeners:
   assert.equal(parsed.listeners[0].users[0].password, '002')
   assert.equal(parsed.listeners[0].users[0].id, 123)
 })
+
+test('out-of-range non-decimal integers stay strings instead of NaN', () => {
+  const parsed = parseMihomoYaml(`
+hugeHex: 0x10000000000000000
+hugeOct: 0o2000000000000000000000
+hugeBin: 0b10000000000000000000000000000000000000000000000000000000000000000
+`)
+  assert.equal(parsed.hugeHex, '0x10000000000000000')
+  assert.equal(parsed.hugeOct, '0o2000000000000000000000')
+  assert.equal(
+    parsed.hugeBin,
+    '0b10000000000000000000000000000000000000000000000000000000000000000'
+  )
+})
+
+test('deepMerge guards against prototype pollution and primitive target overwrites', () => {
+  const malicious = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":{"bad":1},"a":{"b":2}}'
+  )
+  const target = { a: 'primitive', rules: 'not-an-array' }
+  const merged = deepMerge(target, {
+    ...malicious,
+    '+rules': ['MATCH,DIRECT'],
+    'dns+': ['1.1.1.1']
+  })
+  assert.equal({}.polluted, undefined)
+  assert.deepEqual(merged.a, { b: 2 })
+  assert.deepEqual(merged.rules, ['MATCH,DIRECT'])
+  assert.deepEqual(merged.dns, ['1.1.1.1'])
+})

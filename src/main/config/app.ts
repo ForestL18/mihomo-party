@@ -31,9 +31,9 @@ async function writeAtomic(file: string, content: string): Promise<void> {
 async function readAppConfig(force = false): Promise<IAppConfig> {
   if (force || !appConfig) {
     const data = await readFile(appConfigPath(), 'utf-8')
-    appConfig = yaml.parse(data, { merge: true }) || defaultConfig
+    appConfig = yaml.parse(data, { merge: true }) || structuredClone(defaultConfig)
   }
-  if (typeof appConfig !== 'object') appConfig = defaultConfig
+  if (typeof appConfig !== 'object') appConfig = structuredClone(defaultConfig)
   return appConfig
 }
 

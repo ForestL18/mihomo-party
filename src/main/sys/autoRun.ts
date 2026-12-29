@@ -72,6 +72,11 @@ const taskXml = `<?xml version="1.0" encoding="UTF-16"?>
 </Task>
 `
 
+function linuxAutostartDir(): string {
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  return xdg ? path.join(xdg, 'autostart') : path.join(homeDir, '.config', 'autostart')
+}
+
 async function checkAutoRunInternal(): Promise<boolean> {
   if (process.platform === 'win32') {
     const execPromise = promisify(exec)
@@ -94,7 +99,7 @@ async function checkAutoRunInternal(): Promise<boolean> {
   }
 
   if (process.platform === 'linux') {
-    return existsSync(path.join(homeDir, '.config', 'autostart', `${appName}.desktop`))
+    return existsSync(path.join(linuxAutostartDir(), `${appName}.desktop`))
   }
   return false
 }
@@ -137,7 +142,7 @@ Categories=Utility;
       if (existsSync(`/usr/share/applications/${appName}.desktop`)) {
         desktop = await readFile(`/usr/share/applications/${appName}.desktop`, 'utf8')
       }
-      const autostartDir = path.join(homeDir, '.config', 'autostart')
+      const autostartDir = linuxAutostartDir()
       await mkdir(autostartDir, { recursive: true })
       const desktopFilePath = path.join(autostartDir, `${appName}.desktop`)
       await writeAtomic(desktopFilePath, desktop)
@@ -160,7 +165,7 @@ export function disableAutoRun(): Promise<void> {
       )
     }
     if (process.platform === 'linux') {
-      const desktopFilePath = path.join(homeDir, '.config', 'autostart', `${appName}.desktop`)
+      const desktopFilePath = path.join(linuxAutostartDir(), `${appName}.desktop`)
       await rm(desktopFilePath, { force: true })
     }
     await syncSysProxyAutoRun(false).catch(() => {})

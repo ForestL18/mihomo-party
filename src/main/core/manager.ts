@@ -28,7 +28,14 @@ import {
 } from './readiness'
 import { memoryEnvironment, needsBackgroundServices } from '../utils/memory-policy'
 import { ChildProcess, exec, execFile, spawn } from 'child_process'
-import { dataDir, logPath, mihomoCoreDir, mihomoCorePath, mihomoTestDir } from '../utils/dirs'
+import {
+  dataDir,
+  logPath,
+  mihomoCoreDir,
+  mihomoCorePath,
+  mihomoTestDir,
+  sysProxyBinPath
+} from '../utils/dirs'
 import {
   discardStagedProfile,
   generateProfile,
@@ -66,7 +73,7 @@ import { promisify } from 'util'
 import { mainWindow } from '..'
 import path from 'path'
 import os from 'os'
-import { openSync, closeSync } from 'fs'
+import { closeSync, existsSync, openSync } from 'fs'
 import { uploadRuntimeConfig } from '../resolve/gistApi'
 import { startMonitor, stopMonitor } from '../resolve/trafficMonitor'
 import i18next from '../../shared/i18n'
@@ -136,8 +143,8 @@ function log(message: string): void {
 const isMetaUpdateDir = (changedPath?: string): boolean =>
   !changedPath || path.basename(changedPath) === 'meta-update'
 
-chokidar
-  .watch(path.join(mihomoCoreDir(), 'meta-update'), { ignoreInitial: true })
+const metaUpdateWatcher = chokidar
+  .watch(mihomoCoreDir(), { ignoreInitial: true, depth: 1 })
   .on('addDir', (changedPath) => {
     if (!isMetaUpdateDir(changedPath)) return
     if (ownershipChecked && hasRunningCore()) {
@@ -172,6 +179,10 @@ chokidar
       if (!closing && !handingOff && !restoring) report(error)
     })
   })
+
+export async function closeMetaUpdateWatcher(): Promise<void> {
+  await metaUpdateWatcher?.close?.().catch(() => {})
+}
 
 export function hasRunningCore(): boolean {
   return child ? running(child) : !!owner && !exited(owner.pid)
@@ -209,7 +220,7 @@ export function startOrResumeCore(): Promise<boolean> {
     }
     owner = recovered
     coreGeneration++
-    lastCoreContext = { endpoint: mihomoIpcPath, startedAt: Date.now() }
+    lastCoreContext = { endpoint: mihomoIpcPath, startedAt: 0 }
     setStreamCore(logLevel ?? 'info')
     let checking = false
     watchdog = setInterval(() => {
@@ -396,8 +407,11 @@ async function startCore(detached = false, onTunDisabled?: () => void): Promise<
               recordIndependentCore(proc.pid, controllerId),
               ready
             ])
+            if (record.status === 'fulfilled') owner = record.value
+            if (probe.status === 'rejected' && probe.reason instanceof TunPermissionError) {
+              throw probe.reason
+            }
             if (record.status === 'rejected') throw record.reason
-            owner = record.value
             if (probe.status === 'rejected') throw probe.reason
           } else {
             await ready
@@ -720,8 +734,8 @@ export function applyCoreConfigPatch(patch: Partial<IMihomoConfig>): Promise<voi
   return exclusive(async () => {
     if (closing || handingOff) throw new Error('Core is shutting down')
     if (restoring) throw new Error('Core is restoring backup')
-    await patchControledMihomoConfig(patch, { skipGenerate: true })
     await patchMihomoConfig(patch)
+    await patchControledMihomoConfig(patch, { skipGenerate: true })
     if (patch['log-level']) setStreamCore(patch['log-level'])
     await generateProfile()
   })
@@ -858,6 +872,10 @@ async function checkProfile(
   }
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
 export function manualGrantCorePermition(): Promise<void> {
   return exclusive(async () => {
     if (closing || handingOff) throw new Error('Core is shutting down')
@@ -865,18 +883,30 @@ export function manualGrantCorePermition(): Promise<void> {
     if (activeUpgrade) throw new Error('Core upgrade in progress')
     const { core = 'mihomo' } = await getAppConfig()
     const corePath = mihomoCorePath(core)
-    const execPromise = promisify(exec)
     const execFilePromise = promisify(execFile)
     if (process.platform === 'darwin') {
-      const shell = `chown root:admin ${corePath.replace(' ', '\\\\ ')}\nchmod +sx ${corePath.replace(' ', '\\\\ ')}`
-      const command = `do shell script "${shell}" with administrator privileges`
-      await execPromise(`osascript -e '${command}'`)
+      const sysProxyPath = existsSync(sysProxyBinPath()) ? sysProxyBinPath() : ''
+      const script =
+        'set -e; chown root:admin "$1" && chmod +sx "$1"; if [ -n "${2:-}" ] && [ -e "$2" ]; then chown root:admin "$2" && chmod +sx "$2"; fi'
+      const cmd = ['/bin/sh', '-c', script, '_', corePath, sysProxyPath].map(shellQuote).join(' ')
+      await execFilePromise('osascript', [
+        '-e',
+        'on run argv',
+        '-e',
+        'do shell script (item 1 of argv) with administrator privileges',
+        '-e',
+        'end run',
+        '--',
+        cmd
+      ])
     }
     if (process.platform === 'linux') {
       await execFilePromise('pkexec', [
         'bash',
         '-c',
-        `chown root:root "${corePath}" && chmod +sx "${corePath}"`
+        'chown root:root "$1" && chmod +sx "$1"',
+        '_',
+        corePath
       ])
     }
   })

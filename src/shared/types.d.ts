@@ -42,6 +42,7 @@ type NetworkInterfaceInfo = os.NetworkInterfaceInfo
 interface IAppVersion {
   version: string
   changelog: string
+  sha512?: string
 }
 
 interface IMihomoVersion {

@@ -33,6 +33,7 @@ export async function getCurrentSSID(): Promise<string | undefined> {
 let lastSSID: string | undefined
 let lastPauseSSIDKey: string | undefined
 let lastPaused = false
+let modeBeforePause: IMihomoConfig['mode'] | undefined
 let checkingSSID = false
 let ssidTimer: NodeJS.Timeout | undefined
 let ssidActive = false
@@ -53,11 +54,13 @@ export async function checkSSID(): Promise<void> {
       const mode = (await getControledMihomoConfig()).mode
       if (!ssidActive || epoch !== ssidEpoch) return
       if (mode === 'direct') {
-        await applyCoreConfigPatch({ mode: 'rule' })
+        const restoreMode = modeBeforePause ?? 'rule'
+        await applyCoreConfigPatch({ mode: restoreMode })
         if (!ssidActive || epoch !== ssidEpoch) return
         lastSSID = undefined
         lastPauseSSIDKey = undefined
         lastPaused = false
+        modeBeforePause = undefined
         mainWindow?.webContents.send('controledMihomoConfigUpdated')
         mainWindow?.webContents.send('groupsUpdated')
         ipcMain.emit('updateTrayMenu')
@@ -65,6 +68,7 @@ export async function checkSSID(): Promise<void> {
         lastSSID = undefined
         lastPauseSSIDKey = undefined
         lastPaused = false
+        modeBeforePause = undefined
       }
       return
     }
@@ -81,11 +85,13 @@ export async function checkSSID(): Promise<void> {
       const modeAfter = (await getControledMihomoConfig()).mode
       if (!ssidActive || epoch !== ssidEpoch) return
       if (modeAfter === modeBefore && modeAfter === 'direct') {
-        await applyCoreConfigPatch({ mode: 'rule' })
+        const restoreMode = modeBeforePause ?? 'rule'
+        await applyCoreConfigPatch({ mode: restoreMode })
         if (!ssidActive || epoch !== ssidEpoch) return
         lastSSID = undefined
         lastPauseSSIDKey = undefined
         lastPaused = false
+        modeBeforePause = undefined
         mainWindow?.webContents.send('controledMihomoConfigUpdated')
         mainWindow?.webContents.send('groupsUpdated')
         ipcMain.emit('updateTrayMenu')
@@ -93,6 +99,7 @@ export async function checkSSID(): Promise<void> {
         lastSSID = undefined
         lastPauseSSIDKey = undefined
         lastPaused = false
+        modeBeforePause = undefined
       }
       return
     }
@@ -110,11 +117,26 @@ export async function checkSSID(): Promise<void> {
       lastSSID = currentSSID
       lastPauseSSIDKey = pauseKey
       lastPaused = isPaused
+      if (!isPaused) modeBeforePause = undefined
       return
     }
-    const targetMode = isPaused ? 'direct' : 'rule'
-    await applyCoreConfigPatch({ mode: targetMode })
-    if (!ssidActive || epoch !== ssidEpoch) return
+    if (!lastPaused && !isPaused) {
+      lastSSID = currentSSID
+      lastPauseSSIDKey = pauseKey
+      return
+    }
+    if (isPaused) {
+      const savedMode = !lastPaused && modeAfter !== 'direct' ? modeAfter : modeBeforePause
+      await applyCoreConfigPatch({ mode: 'direct' })
+      if (!ssidActive || epoch !== ssidEpoch) return
+      modeBeforePause = savedMode
+    } else {
+      if (modeAfter === 'direct') {
+        await applyCoreConfigPatch({ mode: modeBeforePause ?? 'rule' })
+        if (!ssidActive || epoch !== ssidEpoch) return
+      }
+      modeBeforePause = undefined
+    }
     lastSSID = currentSSID
     lastPauseSSIDKey = pauseKey
     lastPaused = isPaused
@@ -148,6 +170,7 @@ export function stopSSIDCheck(): void {
   lastSSID = undefined
   lastPauseSSIDKey = undefined
   lastPaused = false
+  modeBeforePause = undefined
   if (ssidTimer) {
     clearInterval(ssidTimer)
     ssidTimer = undefined

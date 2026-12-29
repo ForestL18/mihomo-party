@@ -120,7 +120,10 @@ const webdavStub = `
 
 const electronStub = `
   const s = () => globalThis.servicesTestState
-  export const app = { relaunch: () => {}, quit: () => {} }
+  export const app = {
+    relaunch: () => s().events.push('app:relaunch'),
+    quit: () => s().events.push('app:quit')
+  }
   export const dialog = { showErrorBox: (_title, msg) => s().events.push('dialog:' + msg) }
   export const ipcMain = { emit: (ev) => s().events.push('ipc:' + ev) }
   export const net = { isOnline: () => true }
@@ -649,12 +652,17 @@ test('theme.ts serializes concurrent applyTheme without leaking CSS keys and slo
 
 test('autoRun.ts serializes concurrent enable and disable cleanly on Linux without ENOENT', async (t) => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const origXdg = process.env.XDG_CONFIG_HOME
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
-  t.after(() => Object.defineProperty(process, 'platform', platform))
+  delete process.env.XDG_CONFIG_HOME
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    if (origXdg === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = origXdg
+  })
   globalThis.servicesTestState.events = []
 
-  // Provide a fake .desktop template in the temp dir? On Linux enableAutoRun reads /usr/share/applications/mihomo-party.desktop
-  // and falls back to generated desktop content when absent, writing to homeDir/.config/autostart/mihomo-party.desktop.
+  // Default path without XDG_CONFIG_HOME writes to homeDir/.config/autostart/mihomo-party.desktop.
   await Promise.all([
     autoRun.enableAutoRun(),
     autoRun.disableAutoRun(),
@@ -662,6 +670,7 @@ test('autoRun.ts serializes concurrent enable and disable cleanly on Linux witho
     autoRun.enableAutoRun()
   ])
   assert.equal(await autoRun.checkAutoRun(), true)
+  assert.equal(existsSync(join(homeDir, '.config', 'autostart', 'mihomo-party.desktop')), true)
   assert.deepEqual(globalThis.servicesTestState.events, [
     'sync-autorun:true',
     'sync-autorun:false',
@@ -671,6 +680,15 @@ test('autoRun.ts serializes concurrent enable and disable cleanly on Linux witho
   await autoRun.disableAutoRun()
   assert.equal(await autoRun.checkAutoRun(), false)
   assert.equal(globalThis.servicesTestState.events.at(-1), 'sync-autorun:false')
+
+  // Custom XDG_CONFIG_HOME is respected on Linux.
+  const customXdg = join(dir, 'xdg-config')
+  process.env.XDG_CONFIG_HOME = customXdg
+  await autoRun.enableAutoRun()
+  assert.equal(await autoRun.checkAutoRun(), true)
+  assert.equal(existsSync(join(customXdg, 'autostart', 'mihomo-party.desktop')), true)
+  await autoRun.disableAutoRun()
+  assert.equal(await autoRun.checkAutoRun(), false)
 })
 
 test('quit-actions.ts runs deferred action once and clearQuitAction cancels it on failed quit', () => {
@@ -716,7 +734,17 @@ test('mihomoApi.groupSnapshot retries on mid-fetch runtimeRevision change and fi
         })
       )
     }
-    return Buffer.from(JSON.stringify({ providers: {} }))
+    return Buffer.from(
+      JSON.stringify({
+        providers: {
+          sub1: {
+            name: 'sub1',
+            vehicleType: 'HTTP',
+            proxies: [{ name: 'NodeA', type: 'Shadowsocks', history: [] }]
+          }
+        }
+      })
+    )
   }
 
   const snap = await mihomoApi.groupSnapshot()
@@ -727,6 +755,7 @@ test('mihomoApi.groupSnapshot retries on mid-fetch runtimeRevision change and fi
     proxyGroup.all.map((p) => p.name),
     ['NodeA']
   )
+  assert.equal(proxyGroup.all[0]['provider-name'], 'sub1')
   const globalGroup = snap.groups.find((g) => g.name === 'GLOBAL')
   assert.deepEqual(
     globalGroup.all.map((p) => p.name),
@@ -734,7 +763,7 @@ test('mihomoApi.groupSnapshot retries on mid-fetch runtimeRevision change and fi
   )
 })
 
-test('ssid.ts does not clobber global mode on undefined SSID startup or unrelated pauseSSID edits', async (t) => {
+test('ssid.ts does not clobber global mode on undefined SSID startup, non-paused Wi-Fi, or unrelated pauseSSID edits', async (t) => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
   t.after(() => {
@@ -762,21 +791,31 @@ test('ssid.ts does not clobber global mode on undefined SSID startup or unrelate
   assert.equal(patchCalls, 0)
   assert.equal(state.controled.mode, 'global')
 
-  // Same on a non-matching Wi-Fi after connecting.
+  // Connecting to a non-matching Wi-Fi preserves global mode.
   state.ssidStdout = 'HomeWiFi\n'
   await ssid.checkSSID()
-  assert.equal(patchCalls, 1)
-  assert.equal(state.controled.mode, 'rule')
-  // User manually switches to global while on HomeWiFi.
-  state.controled.mode = 'global'
+  assert.equal(patchCalls, 0)
+  assert.equal(state.controled.mode, 'global')
+
   // Adding another unrelated SSID must not flip global -> rule.
   state.appConfig.pauseSSID = ['OfficeWiFi', 'CafeWiFi', 'OtherWiFi']
   await ssid.checkSSID()
+  assert.equal(patchCalls, 0)
+  assert.equal(state.controled.mode, 'global')
+
+  // Pausing on OfficeWiFi switches to direct, and leaving back to HomeWiFi restores global.
+  state.ssidStdout = 'OfficeWiFi\n'
+  await ssid.checkSSID()
   assert.equal(patchCalls, 1)
+  assert.equal(state.controled.mode, 'direct')
+
+  state.ssidStdout = 'HomeWiFi\n'
+  await ssid.checkSSID()
+  assert.equal(patchCalls, 2)
   assert.equal(state.controled.mode, 'global')
 })
 
-test('ssid.ts restores rule mode when clearing the last pauseSSID entry while paused', async (t) => {
+test('ssid.ts restores previous mode when clearing the last pauseSSID entry while paused', async (t) => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
   t.after(() => {
@@ -834,7 +873,7 @@ test('ssid.ts restores rule mode when clearing the last pauseSSID entry while pa
   assert.equal(patchCalls, 4)
   assert.equal(state.controled.mode, 'global')
 
-  // Clearing pauseSSID mid-flight during getCurrentSSID() must still restore direct -> rule.
+  // Clearing pauseSSID mid-flight during getCurrentSSID() restores the pre-pause mode (global).
   state.appConfig.pauseSSID = ['CorpWiFi']
   await ssid.checkSSID()
   assert.equal(state.controled.mode, 'direct')
@@ -852,7 +891,7 @@ test('ssid.ts restores rule mode when clearing the last pauseSSID entry while pa
   release.resolve()
   await pending
   assert.equal(patchCalls, 6)
-  assert.equal(state.controled.mode, 'rule')
+  assert.equal(state.controled.mode, 'global')
 })
 
 test('gistApi.ts propagates rejection to all coalesced uploadRuntimeConfig callers', async () => {
@@ -885,4 +924,41 @@ test('gistApi.ts propagates rejection to all coalesced uploadRuntimeConfig calle
   await first
   await assert.rejects(second, /network down/)
   await assert.rejects(third, /network down/)
+})
+
+test('webdavRestore ends suspend when relaunch is false and calls app.quit() without end-suspend when relaunch is true', async () => {
+  const goodZip = new AdmZip()
+  goodZip.addFile('config.yaml', Buffer.from('language: en-US\n'))
+  state.webdavClient.getFileContents = async () => goodZip.toBuffer()
+
+  state.events.length = 0
+  await backup.webdavRestore('good.zip')
+  assert.ok(state.events.includes('end-suspend'))
+  assert.equal(state.events.includes('app:quit'), false)
+
+  state.events.length = 0
+  await backup.webdavRestore('good.zip', { relaunch: true })
+  assert.equal(state.events.includes('end-suspend'), false)
+  assert.ok(state.events.includes('app:quit'))
+  quitActions.clearQuitAction()
+})
+
+test('theme.ts rejects path traversal in readTheme/writeTheme and Zip-Slip in fetchThemes', async () => {
+  await assert.rejects(theme.readTheme('../config.yaml'), /Invalid theme path/)
+  await assert.rejects(theme.writeTheme('../escaped.css', 'body{}'), /Invalid theme path/)
+
+  const evilZip = new AdmZip()
+  evilZip.addFile('xx/evil.css', Buffer.from('body{}'))
+  const evilBuf = Buffer.from(evilZip.toBuffer())
+  for (
+    let offset = evilBuf.indexOf('xx/evil.css');
+    offset !== -1;
+    offset = evilBuf.indexOf('xx/evil.css', offset + 1)
+  ) {
+    evilBuf.write('../evil.css', offset, 'utf8')
+  }
+  state.gistAxios = {
+    get: async () => ({ data: evilBuf })
+  }
+  await assert.rejects(theme.fetchThemes(), /Unsafe theme archive entry path/)
 })

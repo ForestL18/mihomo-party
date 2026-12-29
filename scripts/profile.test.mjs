@@ -402,3 +402,67 @@ test('updateProfileItem preserves newer background refresh metadata and setProfi
   assert.equal((await profiles.getProfileStr('missing-profile')).trim(), '{}')
   await assert.rejects(profiles.setProfileStr('missing-profile', 'rules: []'), /not found/)
 })
+
+test('addProfileItem ignores default ID, rolls back first-profile failure, and preserves concurrent rename while discarding URL change', async (t) => {
+  const state = await fixture(t)
+  // 1. default ID is a no-op
+  await profiles.addProfileItem({ id: 'default', type: 'remote', url: 'https://example.invalid/d' })
+  assert.equal(state.calls, 0)
+
+  // 2. Concurrent rename + getProfileConfig(true) during in-flight refresh keeps rename and applies fetched content.
+  const started = Promise.withResolvers()
+  const response = Promise.withResolvers()
+  state.fetch = () => {
+    state.calls++
+    started.resolve()
+    return response.promise
+  }
+  const refreshing = profiles.addProfileItem(sub)
+  await started.promise
+  await profiles.updateProfileItem({ ...sub, name: 'Concurrent Rename' })
+  await profiles.getProfileConfig(true)
+  response.resolve({ headers: {}, data: 'fresh-content' })
+  await refreshing
+  const afterRename = await profiles.getProfileItem(sub.id)
+  assert.equal(afterRename.name, 'Concurrent Rename')
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'fresh-content')
+
+  // 3. Concurrent URL change during in-flight refresh discards the stale response.
+  const started2 = Promise.withResolvers()
+  const response2 = Promise.withResolvers()
+  state.fetch = () => {
+    started2.resolve()
+    return response2.promise
+  }
+  const refreshing2 = profiles.addProfileItem(afterRename)
+  await started2.promise
+  await profiles.updateProfileItem({ ...afterRename, url: 'https://example.invalid/v2' })
+  response2.resolve({ headers: {}, data: 'stale-v1-content' })
+  await refreshing2
+  assert.equal(await readFile(state.file(sub.id), 'utf8'), 'fresh-content')
+
+  // 4. First-profile import failure rolls back profile.yaml and removes orphan profile file.
+  await profiles.removeProfileItem(sub.id)
+  await profiles.removeProfileItem(other.id)
+  assert.equal((await profiles.getProfileConfig(true)).current, undefined)
+  state.restart = async () => {
+    throw new Error('invalid first profile')
+  }
+  await assert.rejects(
+    profiles.addProfileItem({ type: 'local', name: 'First', file: 'broken: true' }),
+    /invalid first profile/
+  )
+  const afterRollback = await profiles.getProfileConfig(true)
+  assert.equal(afterRollback.current, undefined)
+  assert.deepEqual(afterRollback.items, [])
+})
+
+test('getProfileConfig cold-cache read does not repopulate stale data after resetProfileConfigCache', async (t) => {
+  await fixture(t)
+  await profiles.resetProfileConfigCache()
+  const [r1] = await Promise.all([profiles.getProfileConfig(), profiles.resetProfileConfigCache()])
+  assert.ok(r1.items.length >= 1)
+  await profiles.updateProfileItem({ ...sub, name: 'PostReset' })
+  const r2 = await profiles.getProfileConfig()
+  assert.equal(r2.items.find((i) => i.id === sub.id)?.name, 'PostReset')
+})

@@ -34,10 +34,10 @@ async function readControledMihomoConfig(force = false): Promise<Partial<IMihomo
   if (force || !controledMihomoConfig) {
     const data = await readFile(controledMihomoConfigPath(), 'utf-8')
     controledMihomoConfig =
-      parseMihomoYaml<Partial<IMihomoConfig>>(data) || defaultControledMihomoConfig
+      parseMihomoYaml<Partial<IMihomoConfig>>(data) || structuredClone(defaultControledMihomoConfig)
   }
   if (typeof controledMihomoConfig !== 'object')
-    controledMihomoConfig = defaultControledMihomoConfig
+    controledMihomoConfig = structuredClone(defaultControledMihomoConfig)
   return controledMihomoConfig
 }
 

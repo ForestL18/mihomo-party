@@ -128,8 +128,28 @@ export async function addOverrideItem(item: Partial<IOverrideItem>): Promise<voi
     const config = await readOverrideConfig()
     const items = [...config.items]
     const index = items.findIndex((i) => i.id === newItem.id)
-    // Refreshing an existing override must not resurrect a deleted entry or clobber newer edits.
-    if (original && (index === -1 || items[index] !== original)) return
+    // Refreshing an existing override must not resurrect a deleted entry or apply a stale fetch
+    // if the source identity changed while downloading, while preserving concurrent name/global edits.
+    if (original) {
+      if (index === -1) return
+      const currentItem = items[index]
+      if (
+        currentItem.type !== original.type ||
+        currentItem.url !== original.url ||
+        currentItem.ext !== original.ext
+      ) {
+        return
+      }
+      const mergedItem: IOverrideItem = {
+        ...newItem,
+        name: currentItem.name,
+        global: currentItem.global
+      }
+      await writeAtomic(overridePath(mergedItem.id, mergedItem.ext), content)
+      items[index] = mergedItem
+      await saveOverrideConfig({ ...config, items })
+      return
+    }
     await writeAtomic(overridePath(newItem.id, newItem.ext), content)
     if (index === -1) items.push(newItem)
     else items[index] = newItem

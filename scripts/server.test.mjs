@@ -57,6 +57,10 @@ const mocks = {
         })
       })
   `,
+  '../core/manager': `
+    export const hasRunningCore = () => globalThis.proxyFixture?.coreRunning ?? true
+    export const isCoreBusyOrStopping = () => globalThis.proxyFixture?.coreBusy ?? false
+  `,
   '@electron-toolkit/utils': 'export const is = {}',
   express: 'export default {}',
   axios: 'export default {}',
@@ -550,9 +554,17 @@ test('syncSysProxyState syncs OFF -> ON and switches mode to auto when OS PAC po
   t.after(() => {
     delete globalThis.serverAppConfig
   })
+  // Establish Party's own PAC port first, then disable before testing OFF -> ON sync.
+  await sysproxy.saveAndEnableSysProxy({ mode: 'auto', host: '127.0.0.1' })
+  const partyPort = server.pacPort
+  assert.ok(partyPort > 0)
+  await sysproxy.setSysProxyEnabled(false)
+  globalThis.serverAppConfig.sysProxy.mode = 'manual'
+  state.calls.length = 0
+
   state.statusOutput = JSON.stringify({
     proxy: { enable: false },
-    pac: { enable: true, url: 'http://127.0.0.1:10000/pac' }
+    pac: { enable: true, url: `http://127.0.0.1:${partyPort}/pac` }
   })
   let notifyCount = 0
   await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
@@ -589,6 +601,17 @@ test('syncSysProxyState ignores unrelated third-party OS manual proxy or PAC URL
   assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
   assert.equal(notifyCount, 0)
   assert.deepEqual(state.calls, ['status'])
+
+  // Foreign localhost /pac port must also be rejected.
+  state.calls.length = 0
+  state.statusOutput = JSON.stringify({
+    proxy: { enable: false },
+    pac: { enable: true, url: 'http://127.0.0.1:19999/pac' }
+  })
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(notifyCount, 0)
+  assert.deepEqual(state.calls, ['status'])
 })
 
 test('syncSysProxyState rolls back mode and keeps enable false if enableSysProxy fails during OFF -> ON sync', async (t) => {
@@ -597,6 +620,12 @@ test('syncSysProxyState rolls back mode and keeps enable false if enableSysProxy
   t.after(() => {
     delete globalThis.serverAppConfig
   })
+  await sysproxy.saveAndEnableSysProxy({ mode: 'auto', host: '127.0.0.1' })
+  const partyPort = server.pacPort
+  await sysproxy.setSysProxyEnabled(false)
+  globalThis.serverAppConfig.sysProxy.mode = 'manual'
+  state.calls.length = 0
+
   state.exec = (args, done) => {
     const command = args[0]
     state.calls.push(command)
@@ -605,7 +634,7 @@ test('syncSysProxyState rolls back mode and keeps enable false if enableSysProxy
         null,
         JSON.stringify({
           proxy: { enable: false },
-          pac: { enable: true, url: 'http://127.0.0.1:10000/pac' }
+          pac: { enable: true, url: `http://127.0.0.1:${partyPort}/pac` }
         }),
         ''
       )
@@ -624,4 +653,123 @@ test('syncSysProxyState rolls back mode and keeps enable false if enableSysProxy
   assert.equal(globalThis.serverAppConfig.sysProxy.mode, 'manual')
   assert.equal(notifyCount, 0)
   assert.equal(server.pacPort, 0)
+})
+
+test('beginSysProxyShutdown and disableSysProxySync(true) block re-enabling while disableSysProxySync(false) does not', async (t) => {
+  const state = proxyFixture(t, 'linux')
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+
+  // Non-shutdown sync disable leaves normal operation unblocked.
+  state.execSync = () => ''
+  assert.equal(sysproxy.disableSysProxySync(false), true)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), false)
+  await triggerSysProxy(true)
+  assert.deepEqual(state.calls, ['proxy'])
+
+  // Shutdown sync disable latches shutdown gate and blocks triggerSysProxy(true) & syncSysProxyState.
+  state.calls.length = 0
+  assert.equal(sysproxy.disableSysProxySync(true), true)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+  await triggerSysProxy(true)
+  await sysproxy.syncSysProxyState(() => {}, { force: true })
+  assert.deepEqual(state.calls, [])
+})
+
+test('syncSysProxyState skips OFF -> ON when core is stopped or busy and preserves concurrent bypass patches', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = {
+    sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1', bypass: ['old.local'] }
+  }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+  state.statusOutput = JSON.stringify({
+    proxy: { enable: true, servers: { http_server: '127.0.0.1:1234' } },
+    pac: { enable: false }
+  })
+
+  // Core stopped -> skip OFF -> ON
+  state.coreRunning = false
+  await sysproxy.syncSysProxyState(() => {}, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.deepEqual(state.calls, ['status'])
+
+  // Core busy -> skip OFF -> ON
+  state.calls.length = 0
+  state.coreRunning = true
+  state.coreBusy = true
+  await sysproxy.syncSysProxyState(() => {}, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.deepEqual(state.calls, ['status'])
+
+  // Core running -> OFF -> ON uses minimal partial patch without overwriting concurrent bypass edits
+  state.calls.length = 0
+  state.coreBusy = false
+  const patchedPayloads = []
+  globalThis.serverPatchAppConfig = async (patch) => {
+    patchedPayloads.push(patch)
+    if (patch.sysProxy) {
+      globalThis.serverAppConfig.sysProxy = {
+        ...globalThis.serverAppConfig.sysProxy,
+        ...patch.sysProxy
+      }
+    }
+  }
+  t.after(() => {
+    delete globalThis.serverPatchAppConfig
+  })
+  await sysproxy.syncSysProxyState(() => {}, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+  assert.ok(patchedPayloads.every((p) => !('bypass' in (p.sysProxy ?? {}))))
+})
+
+test('toggleSysProxy rolls back enable to false on failure, formats IPv6 hosts, and disableSysProxyIfOwned checks state file', async (t) => {
+  const state = proxyFixture(t, 'linux')
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '::1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+
+  // IPv6 manual proxy formats host with brackets.
+  await triggerSysProxy(true)
+  const serverIdx = state.rawArgs[0].indexOf('--server')
+  assert.equal(state.rawArgs[0][serverIdx + 1], '[::1]:1234')
+
+  // IPv6 PAC proxy formats URL with brackets.
+  state.calls.length = 0
+  state.rawArgs.length = 0
+  globalThis.serverAppConfig.sysProxy.mode = 'auto'
+  await triggerSysProxy(true)
+  const urlIdx = state.rawArgs[0].indexOf('--url')
+  assert.match(state.rawArgs[0][urlIdx + 1], /^http:\/\/\[::1\]:\d+\/pac$/)
+
+  // toggleSysProxy rolls back enable to false if enabling fails.
+  globalThis.serverAppConfig.sysProxy.enable = false
+  state.exec = ([command], done) => {
+    state.calls.push(command)
+    if (command === 'pac') return done(new Error('pac toggle failed'))
+    done(null, '', '')
+  }
+  await assert.rejects(sysproxy.toggleSysProxy(), /pac toggle failed/)
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+
+  // disableSysProxyIfOwned only invokes disable when state file has proxy_enabled: true.
+  state.exec = ([command], done) => {
+    state.calls.push(command)
+    done(null, '', '')
+  }
+  state.calls.length = 0
+  await sysproxy.disableSysProxyIfOwned()
+  assert.deepEqual(state.calls, [])
+
+  await writeFile(join(dir, 'sysproxy-state.json'), JSON.stringify({ proxy_enabled: false }))
+  await sysproxy.disableSysProxyIfOwned()
+  assert.deepEqual(state.calls, [])
+
+  await writeFile(join(dir, 'sysproxy-state.json'), JSON.stringify({ proxy_enabled: true }))
+  await sysproxy.disableSysProxyIfOwned()
+  assert.deepEqual(state.calls, ['disable'])
 })

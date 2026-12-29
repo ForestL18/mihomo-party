@@ -270,9 +270,9 @@ export async function checkUpdate(): Promise<IAppVersion | undefined> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('checkUpdate'))
 }
 
-export async function downloadAndInstallUpdate(version: string): Promise<void> {
+export async function downloadAndInstallUpdate(version: string, sha512?: string): Promise<void> {
   return ipcErrorWrapper(
-    await window.electron.ipcRenderer.invoke('downloadAndInstallUpdate', version)
+    await window.electron.ipcRenderer.invoke('downloadAndInstallUpdate', version, sha512)
   )
 }
 
@@ -358,6 +358,12 @@ export async function stopSubStoreFrontendServer(): Promise<void> {
 
 export async function startSubStoreBackendServer(): Promise<void> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('startSubStoreBackendServer'))
+}
+
+export async function restartSubStoreBackendIfRunning(): Promise<void> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('restartSubStoreBackendIfRunning')
+  )
 }
 
 export async function stopSubStoreBackendServer(): Promise<void> {

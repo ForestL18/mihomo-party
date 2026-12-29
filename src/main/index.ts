@@ -16,9 +16,16 @@ import {
   ipcMain
 } from 'electron'
 import { addProfileItem, getAppConfig, patchAppConfig } from './config'
-import { quitWithoutCore, startOrResumeCore, stopCore } from './core/manager'
 import {
+  closeMetaUpdateWatcher,
+  quitWithoutCore,
+  startOrResumeCore,
+  stopCore
+} from './core/manager'
+import {
+  beginSysProxyShutdown,
   claimSysProxySession,
+  disableSysProxyIfOwned,
   disableSysProxySync,
   isSysProxyShutdownDisabled,
   pauseSysProxyRetry,
@@ -77,6 +84,7 @@ function ensureSessionGuardWindow(): void {
     }
   })
   sessionGuardWindow.on('session-end', () => {
+    beginSysProxyShutdown()
     if (!isSysProxyShutdownDisabled()) {
       disableSysProxySync()
     }
@@ -195,17 +203,21 @@ if (!gotTheLock && !exitingForElevation) {
 }
 
 export function customRelaunch(): void {
-  const script = `while kill -0 ${process.pid} 2>/dev/null; do
-  sleep 0.1
-done
-${process.argv.join(' ')} & disown
-exit
-`
-  spawn('sh', ['-c', `"${script}"`], {
-    shell: true,
-    detached: true,
-    stdio: 'ignore'
-  })
+  spawn(
+    'sh',
+    [
+      '-c',
+      'pid="$1"; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; "$@" &',
+      '_',
+      String(process.pid),
+      ...process.argv
+    ],
+    {
+      shell: false,
+      detached: true,
+      stdio: 'ignore'
+    }
+  ).unref()
 }
 
 const startupReady = Promise.withResolvers<void>()
@@ -279,7 +291,7 @@ async function shutdown(): Promise<boolean> {
   cancelIdle()
   clearProfileUpdaters()
   stopSSIDCheck()
-  pauseSysProxyRetry(true)
+  beginSysProxyShutdown()
   try {
     await stopCore()
   } catch (error) {
@@ -296,7 +308,8 @@ async function shutdown(): Promise<boolean> {
   await Promise.allSettled([
     stopMonitor(true),
     stopSubStoreBackendServer(),
-    stopSubStoreFrontendServer()
+    stopSubStoreFrontendServer(),
+    closeMetaUpdateWatcher()
   ])
   if (!isSysProxyShutdownDisabled()) {
     await triggerSysProxy(false).catch(() => {
@@ -327,6 +340,7 @@ if (gotTheLock) {
   })
 
   powerMonitor.on('shutdown', () => {
+    beginSysProxyShutdown()
     if (!isSysProxyShutdownDisabled()) {
       disableSysProxySync()
     }
@@ -348,12 +362,11 @@ if (gotTheLock) {
       await initPromise
       const appConfig = await getAppConfig()
       // 如果配置中没有语言设置，则使用系统语言
+      const language = appConfig.language || getSystemLanguage()
       if (!appConfig.language) {
-        const systemLanguage = getSystemLanguage()
-        await patchAppConfig({ language: systemLanguage })
-        appConfig.language = systemLanguage
+        await patchAppConfig({ language })
       }
-      await initI18n({ lng: appConfig.language })
+      await initI18n({ lng: language })
       const autoRunEnabled = await checkAutoRun().catch(() => undefined)
       if (autoRunEnabled !== undefined) {
         await syncSysProxyAutoRun(autoRunEnabled).catch(() => {})
@@ -382,7 +395,7 @@ if (gotTheLock) {
           notifySysProxyStateChanged()
         }
       } else {
-        await triggerSysProxy(false).catch(() => {})
+        await disableSysProxyIfOwned().catch(() => {})
       }
       if (await quitting) return
       void initProfileUpdater(resumed).catch((error) => {
@@ -396,11 +409,18 @@ if (gotTheLock) {
         app.exit(1)
         return
       }
-      await triggerSysProxy(false).catch(() => {
-        disableSysProxySync()
-      })
-      await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
-      notifySysProxyStateChanged()
+      const { sysProxy: currentSysProxy } = await getAppConfig().catch(() => ({
+        sysProxy: undefined
+      }))
+      if (currentSysProxy?.enable) {
+        await triggerSysProxy(false).catch(() => {
+          disableSysProxySync(false)
+        })
+        await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+        notifySysProxyStateChanged()
+      } else {
+        await disableSysProxyIfOwned().catch(() => {})
+      }
     } finally {
       startupReady.resolve()
     }

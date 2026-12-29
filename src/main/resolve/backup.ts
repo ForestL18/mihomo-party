@@ -9,6 +9,7 @@ import {
   withOverrideConfigLock,
   withProfileConfigLock
 } from '../config'
+import { app } from 'electron'
 import dayjs from 'dayjs'
 import AdmZip from 'adm-zip'
 import { existsSync } from 'fs'
@@ -39,6 +40,7 @@ import {
   stopSubStoreFrontendServer
 } from './server'
 import { canDeferSubStore } from '../utils/memory-policy'
+import { setQuitAction } from '../utils/quit-actions'
 
 let backupPending = Promise.resolve()
 
@@ -121,7 +123,10 @@ export function webdavBackup(): Promise<boolean> {
   })
 }
 
-export function webdavRestore(filename: string): Promise<void> {
+export function webdavRestore(
+  filename: string,
+  options: { relaunch?: boolean } = {}
+): Promise<void> {
   return serializeBackup(async () => {
     const { createClient } = await import('webdav/dist/node/index.js')
     const {
@@ -154,6 +159,12 @@ export function webdavRestore(filename: string): Promise<void> {
       await withAllConfigLocks(async () => {
         zip.extractAllTo(dataDir(), true)
       })
+      if (options.relaunch) {
+        setQuitAction(() => app.relaunch())
+        app.quit()
+      } else if (restoreSuspended) {
+        endRestoreSuspend()
+      }
     } catch (error) {
       if (restoreSuspended) endRestoreSuspend()
       if (!isCoreClosing()) {

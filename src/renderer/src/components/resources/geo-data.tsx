@@ -33,6 +33,7 @@ const GeoData: React.FC = () => {
   const [geositeInput, setGeositeInput] = useState(geoxUrl.geosite)
   const [mmdbInput, setMmdbInput] = useState(geoxUrl.mmdb)
   const [asnInput, setAsnInput] = useState(geoxUrl.asn)
+  const [geoUpdateIntervalInput, setGeoUpdateIntervalInput] = useState(geoUpdateInterval.toString())
   const [updating, setUpdating] = useState(false)
 
   useEffect(() => {
@@ -47,6 +48,9 @@ const GeoData: React.FC = () => {
   useEffect(() => {
     setAsnInput(geoxUrl.asn)
   }, [geoxUrl.asn])
+  useEffect(() => {
+    setGeoUpdateIntervalInput(geoUpdateInterval.toString())
+  }, [geoUpdateInterval])
 
   return (
     <SettingCard>
@@ -170,10 +174,17 @@ const GeoData: React.FC = () => {
           <Input
             size="sm"
             type="number"
+            min={1}
             className="w-[100px]"
-            value={geoUpdateInterval.toString()}
+            value={geoUpdateIntervalInput}
             onValueChange={(v) => {
-              patchControledMihomoConfig({ 'geo-update-interval': parseInt(v) })
+              setGeoUpdateIntervalInput(v)
+              if (/^\d+$/.test(v)) {
+                const parsed = Number(v)
+                if (Number.isSafeInteger(parsed) && parsed >= 1) {
+                  patchControledMihomoConfig({ 'geo-update-interval': parsed })
+                }
+              }
             }}
           />
         </SettingItem>

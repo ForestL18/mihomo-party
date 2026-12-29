@@ -292,6 +292,50 @@ async function stopSubStoreBackendInternal(): Promise<void> {
   }
 }
 
+export function restartSubStoreBackendIfRunning(): Promise<void> {
+  return queueBackend(async () => {
+    if (!subStoreBackendWorker) return
+    await startSubStoreBackendInternal()
+  })
+}
+
+function assertSafeZipEntries(zip: AdmZip, destRoot: string): void {
+  const resolvedRoot = path.resolve(destRoot)
+  for (const entry of zip.getEntries()) {
+    const resolvedTarget = path.resolve(resolvedRoot, entry.entryName)
+    if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Unsafe Sub-Store archive entry path: ${entry.entryName}`)
+    }
+  }
+}
+
+async function fetchSubStoreBuffer(url: string, mixedPort: number): Promise<ArrayBuffer> {
+  if (mixedPort > 0) {
+    try {
+      const res = await axios.get<ArrayBuffer>(url, {
+        responseType: 'arraybuffer',
+        timeout: 60_000,
+        headers: { 'Content-Type': 'application/octet-stream' },
+        proxy: {
+          protocol: 'http',
+          host: '127.0.0.1',
+          port: mixedPort
+        }
+      })
+      return res.data
+    } catch {
+      // Fall back to direct connection when local proxy is unavailable.
+    }
+  }
+  const res = await axios.get<ArrayBuffer>(url, {
+    responseType: 'arraybuffer',
+    timeout: 60_000,
+    headers: { 'Content-Type': 'application/octet-stream' },
+    proxy: false
+  })
+  return res.data
+}
+
 export function downloadSubStore(): Promise<void> {
   if (activeSubStoreDownload) return activeSubStoreDownload
   const run = downloadSubStoreInternal().finally(() => {
@@ -311,67 +355,72 @@ async function downloadSubStoreInternal(): Promise<void> {
   try {
     // 下载后端文件
     const tempBackendPath = path.join(tempDir, 'sub-store.bundle.js')
-    const backendRes = await axios.get(
+    const backendData = await fetchSubStoreBuffer(
       'https://github.com/sub-store-org/Sub-Store/releases/latest/download/sub-store.bundle.js',
-      {
-        responseType: 'arraybuffer',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        proxy: {
-          protocol: 'http',
-          host: '127.0.0.1',
-          port: mixedPort
-        }
-      }
+      mixedPort
     )
-    await writeFile(tempBackendPath, Buffer.from(backendRes.data))
+    await writeFile(tempBackendPath, Buffer.from(backendData))
     // 下载前端文件
     const tempFrontendDir = path.join(tempDir, 'dist')
-    const frontendRes = await axios.get(
+    const frontendData = await fetchSubStoreBuffer(
       'https://github.com/sub-store-org/Sub-Store-Front-End/releases/latest/download/dist.zip',
-      {
-        responseType: 'arraybuffer',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        proxy: {
-          protocol: 'http',
-          host: '127.0.0.1',
-          port: mixedPort
-        }
-      }
+      mixedPort
     )
-    // 先解压到独立临时目录
-    const zip = new AdmZip(Buffer.from(frontendRes.data))
+    // 先校验并解压到独立临时目录
+    const zip = new AdmZip(Buffer.from(frontendData))
+    assertSafeZipEntries(zip, tempDir)
     zip.extractAllTo(tempDir, true)
 
     // Serialize file swap with both backend and frontend lifecycle queues so
     // no worker or static server reads half-replaced files.
     await queueBackend(() =>
       queueFrontend(async () => {
+        const wasBackendRunning = Boolean(subStoreBackendWorker)
+        const wasFrontendRunning = Boolean(subStoreFrontendServer?.listening)
         await stopSubStoreBackendInternal()
         await stopSubStoreFrontendInternal()
-        if (platform() === 'linux' && !is.dev) {
-          const bashCmd = [
-            `cp "$1" "$2"`,
-            `rm -rf "$3"`,
-            `mkdir -p "$3"`,
-            `cp -r "$4"/* "$3/"`
-          ].join(' && ')
-          await execFilePromise('pkexec', [
-            'bash',
-            '-c',
-            bashCmd,
-            '_',
-            tempBackendPath,
-            backendPath,
-            frontendDir,
-            tempFrontendDir
-          ])
-        } else {
-          await cp(tempBackendPath, backendPath)
-          if (existsSync(frontendDir)) {
-            await rm(frontendDir, { recursive: true, force: true })
+        try {
+          if (platform() === 'linux' && !is.dev) {
+            const bashCmd = [
+              'set -eu',
+              'tmp_be="$2.new.$$"',
+              'tmp_fe="$3.new.$$"',
+              'old_fe="$3.old.$$"',
+              'trap \'rm -f "$tmp_be"; rm -rf "$tmp_fe"\' EXIT',
+              'cp "$1" "$tmp_be"',
+              'mv -f "$tmp_be" "$2"',
+              'mkdir -p "$tmp_fe"',
+              'cp -r "$4"/. "$tmp_fe/"',
+              'if [ -e "$3" ]; then mv "$3" "$old_fe"; fi',
+              'if ! mv "$tmp_fe" "$3"; then if [ -e "$old_fe" ]; then mv "$old_fe" "$3"; fi; exit 1; fi',
+              'rm -rf "$old_fe"'
+            ].join('\n')
+            await execFilePromise('pkexec', [
+              'bash',
+              '-c',
+              bashCmd,
+              '_',
+              tempBackendPath,
+              backendPath,
+              frontendDir,
+              tempFrontendDir
+            ])
+          } else {
+            await cp(tempBackendPath, backendPath)
+            if (existsSync(frontendDir)) {
+              await rm(frontendDir, { recursive: true, force: true })
+            }
+            mkdirSync(frontendDir, { recursive: true })
+            await cp(tempFrontendDir, frontendDir, { recursive: true })
           }
-          mkdirSync(frontendDir, { recursive: true })
-          await cp(tempFrontendDir, frontendDir, { recursive: true })
+        } catch (swapError) {
+          if (wasBackendRunning) {
+            await startSubStoreBackendInternal().catch(() => {})
+          }
+          if (wasFrontendRunning) {
+            await startSubStoreFrontendInternal().catch(() => {})
+          }
+          throw swapError
         }
       })
     )

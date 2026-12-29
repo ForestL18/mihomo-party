@@ -15,17 +15,18 @@ import { useTranslation } from 'react-i18next'
 interface Props {
   version: string
   changelog: string
+  sha512?: string
   onClose: () => void
 }
 
 const UpdaterModal: React.FC<Props> = (props) => {
-  const { version, changelog, onClose } = props
+  const { version, changelog, sha512, onClose } = props
   const [downloading, setDownloading] = useState(false)
   const { t } = useTranslation()
 
   const onUpdate = async (): Promise<void> => {
     try {
-      await downloadAndInstallUpdate(version)
+      await downloadAndInstallUpdate(version, sha512)
     } catch (e) {
       alert(e)
     }

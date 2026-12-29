@@ -13,6 +13,7 @@ import { ensureBackendPort } from '../resolve/server'
 import { join } from 'path'
 
 let profileConfig: IProfileConfig | undefined // profile.yaml
+let cacheGeneration = 0
 
 async function writeAtomic(file: string, content: string): Promise<void> {
   const temp = `${file}.${randomUUID()}`
@@ -29,6 +30,7 @@ async function readProfileConfig(force = false): Promise<IProfileConfig> {
   if (force || !profileConfig) {
     const data = await readFile(profileConfigPath(), 'utf-8')
     profileConfig = yaml.parse(data, { merge: true }) || { items: [] }
+    cacheGeneration++
   }
   if (typeof profileConfig !== 'object') profileConfig = { items: [] }
   return profileConfig
@@ -43,10 +45,14 @@ export async function getProfileConfig(force = false): Promise<IProfileConfig> {
   }
   // Avoid entering commit(P) on cold-cache reads so callers holding E/G never acquire P.
   // All writes use writeAtomic(), so direct reads always observe a complete YAML file.
+  const gen = cacheGeneration
   const data = await readFile(profileConfigPath(), 'utf-8')
   const parsed = yaml.parse(data, { merge: true }) || { items: [] }
   const normalized = typeof parsed === 'object' ? parsed : { items: [] }
-  return (profileConfig ??= normalized)
+  if (cacheGeneration === gen) {
+    profileConfig ??= normalized
+  }
+  return profileConfig ?? normalized
 }
 
 // Downloads can run concurrently. Serialize the final check, file changes and
@@ -68,15 +74,18 @@ export function flushProfileConfig(): Promise<void> {
 export function resetProfileConfigCache(): Promise<void> {
   return commit(async () => {
     profileConfig = undefined
+    cacheGeneration++
   })
 }
 
 export function withProfileConfigLock<T>(action: () => Promise<T>): Promise<T> {
   return commit(async () => {
+    cacheGeneration++
     try {
       return await action()
     } finally {
       profileConfig = undefined
+      cacheGeneration++
       await readProfileConfig(true).catch(() => {})
     }
   })
@@ -85,6 +94,7 @@ export function withProfileConfigLock<T>(action: () => Promise<T>): Promise<T> {
 async function saveConfig(config: IProfileConfig): Promise<void> {
   await writeAtomic(profileConfigPath(), yaml.stringify(config))
   profileConfig = config
+  cacheGeneration++
 }
 
 export function reorderProfiles(ids: string[]): Promise<void> {
@@ -168,6 +178,7 @@ export async function addProfileItem(
   item: Partial<IProfileItem>,
   active?: () => boolean
 ): Promise<void> {
+  if (item.id === 'default') return
   const original = item.id ? await getProfileItem(item.id) : undefined
   // An ID from the UI refers to an existing subscription. A stale refresh
   // (including "refresh all") must not import a deleted one a second time.
@@ -177,8 +188,53 @@ export async function addProfileItem(
     const config = await readProfileConfig()
     const items = [...config.items]
     const index = items.findIndex((i) => i.id === newItem.id)
-    // Edits and deletions replace the record. Ignore an obsolete response.
-    if ((active && !active()) || (item.id && items[index] !== original)) return
+    if (active && !active()) return
+    if (item.id && original) {
+      if (index === -1) return
+      const currentItem = items[index]
+      // Ignore an obsolete refresh if the source fetch identity changed while downloading.
+      if (
+        currentItem.type !== original.type ||
+        currentItem.url !== original.url ||
+        Boolean(currentItem.substore) !== Boolean(original.substore) ||
+        Boolean(currentItem.useProxy) !== Boolean(original.useProxy)
+      ) {
+        return
+      }
+      const mergedItem: IProfileItem = {
+        ...newItem,
+        name:
+          currentItem.name === 'Remote File' && newItem.name !== 'Remote File'
+            ? newItem.name
+            : currentItem.name,
+        override: currentItem.override ?? [],
+        allowFixedInterval: currentItem.allowFixedInterval ?? false,
+        interval:
+          currentItem.allowFixedInterval || newItem.interval === original.interval
+            ? (currentItem.interval ?? 0)
+            : newItem.interval
+      }
+      await saveContent(mergedItem.id, content)
+      items[index] = mergedItem
+      const updated = { ...config, items }
+      await saveConfig(updated)
+      await addProfileUpdater(mergedItem)
+      if (!config.current) await switchProfile(updated, mergedItem.id)
+      return
+    }
+    if (!config.current && index === -1) {
+      await writeAtomic(profilePath(newItem.id), content)
+      items.push(newItem)
+      await applyProfile(
+        () => saveConfig({ ...config, items, current: newItem.id }),
+        async () => {
+          await saveConfig(config)
+          await rm(profilePath(newItem.id), { force: true }).catch(() => {})
+        }
+      )
+      await addProfileUpdater(newItem)
+      return
+    }
     await saveContent(newItem.id, content)
     if (index === -1) items.push(newItem)
     else items[index] = newItem

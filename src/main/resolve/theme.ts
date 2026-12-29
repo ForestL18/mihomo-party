@@ -31,9 +31,28 @@ export function resetFloatingThemeKey(): void {
   insertedCSSKeyFloating = undefined
 }
 
+function resolveThemePath(theme: string): string {
+  const root = path.resolve(themesDir())
+  const resolved = path.resolve(root, theme)
+  if (resolved === root || !resolved.startsWith(root + path.sep)) {
+    throw new Error(`Invalid theme path: ${theme}`)
+  }
+  return resolved
+}
+
+function assertSafeZipEntries(zip: AdmZip, destRoot: string): void {
+  const resolvedRoot = path.resolve(destRoot)
+  for (const entry of zip.getEntries()) {
+    const resolvedTarget = path.resolve(resolvedRoot, entry.entryName)
+    if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Unsafe theme archive entry path: ${entry.entryName}`)
+    }
+  }
+}
+
 async function readThemeInternal(theme: string): Promise<string> {
   try {
-    return await readFile(path.join(themesDir(), theme), 'utf-8')
+    return await readFile(resolveThemePath(theme), 'utf-8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
     throw error
@@ -77,6 +96,7 @@ export async function fetchThemes(): Promise<void> {
     }
   })
   const zip = new AdmZip(Buffer.from(zipData.data))
+  assertSafeZipEntries(zip, themesDir())
   await serializeTheme(async () => {
     zip.extractAllTo(themesDir(), true)
   })
@@ -102,7 +122,7 @@ export function readTheme(theme: string): Promise<string> {
 
 export function writeTheme(theme: string, css: string): Promise<void> {
   return serializeTheme(async () => {
-    const target = path.join(themesDir(), theme)
+    const target = resolveThemePath(theme)
     const temp = `${target}.${randomUUID()}`
     try {
       await writeFile(temp, css, 'utf-8')

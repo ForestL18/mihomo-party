@@ -34,8 +34,9 @@ function parseIntV3(str: string, radix: 2 | 8 | 10 | 16): number | bigint | stri
   const prefix = radix === 16 ? '0x' : radix === 8 ? '0o' : radix === 2 ? '0b' : ''
   try {
     const big = (negative ? -1n : 1n) * BigInt(prefix + digits)
-    // Match go.yaml.in/yaml/v3 int64/uint64 bounds; out-of-range falls back to float64.
+    // Match go.yaml.in/yaml/v3 int64/uint64 bounds; out-of-range decimal falls back to float64.
     if (big < INT64_MIN || big > UINT64_MAX) {
+      if (radix !== 10) return str
       const f = Number(clean)
       return Number.isFinite(f) ? f : str
     }

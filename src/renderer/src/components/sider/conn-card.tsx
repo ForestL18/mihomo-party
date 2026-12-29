@@ -69,34 +69,38 @@ const ConnCard: React.FC<Props> = (props) => {
     if (platform === 'darwin' && !showTraffic && hasShowTraffic) {
       window.electron.ipcRenderer.send('trayIconUpdate', trayIconBase64)
       hasShowTraffic = false
+      currentUpload = undefined
+      currentDownload = undefined
     }
-    window.electron.ipcRenderer.on('mihomoTraffic', async (_e, info: IMihomoTrafficInfo) => {
-      setUpload(info.up)
-      setDownload(info.down)
-      const data = series
-      data.shift()
-      data.push(info.up + info.down)
-      setSeries([...data])
-      if (platform === 'darwin' && showTraffic) {
-        if (drawing) return
-        drawing = true
-        try {
-          const updated = await drawSvg(info.up, info.down, () => cancelled)
-          if (updated && !cancelled) hasShowTraffic = true
-        } catch {
-          // ignore
-        } finally {
-          drawing = false
+    const offTraffic = window.electron.ipcRenderer.on(
+      'mihomoTraffic',
+      async (_e, info: IMihomoTrafficInfo) => {
+        setUpload(info.up)
+        setDownload(info.down)
+        setSeries((prev) => [...prev.slice(1), info.up + info.down])
+        if (platform === 'darwin' && showTraffic) {
+          if (drawing) return
+          drawing = true
+          try {
+            const updated = await drawSvg(info.up, info.down, () => cancelled)
+            if (updated && !cancelled) hasShowTraffic = true
+          } catch {
+            // ignore
+          } finally {
+            drawing = false
+          }
+        } else {
+          if (!hasShowTraffic) return
+          window.electron.ipcRenderer.send('trayIconUpdate', trayIconBase64)
+          hasShowTraffic = false
+          currentUpload = undefined
+          currentDownload = undefined
         }
-      } else {
-        if (!hasShowTraffic) return
-        window.electron.ipcRenderer.send('trayIconUpdate', trayIconBase64)
-        hasShowTraffic = false
       }
-    })
+    )
     return (): void => {
       cancelled = true
-      window.electron.ipcRenderer.removeAllListeners('mihomoTraffic')
+      offTraffic()
     }
   }, [showTraffic])
 

@@ -136,15 +136,38 @@ const Proxies: React.FC = () => {
   const proxyChangeQueueRef = useRef(Promise.resolve())
   const mountedRef = useRef(true)
   const delayRunIdsRef = useRef(new Map<string, number>())
+  const mutateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearMutateTimer = useCallback((): void => {
+    if (mutateTimerRef.current) {
+      clearTimeout(mutateTimerRef.current)
+      mutateTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleMutate = useCallback((): void => {
+    if (mutateTimerRef.current) return
+    mutateTimerRef.current = setTimeout(() => {
+      mutateTimerRef.current = null
+      if (mountedRef.current) mutate()
+    }, 250)
+  }, [mutate])
 
   useEffect(() => {
     mountedRef.current = true
     const runIds = delayRunIdsRef.current
+    const unsubscribeCoreUpdated = window.electron.ipcRenderer.on('coreUpdated', () => {
+      runIds.clear()
+      clearMutateTimer()
+      setDelaying({})
+    })
     return (): void => {
       mountedRef.current = false
       runIds.clear()
+      clearMutateTimer()
+      unsubscribeCoreUpdated()
     }
-  }, [])
+  }, [clearMutateTimer])
 
   const { groupCounts, allProxies } = useMemo(() => {
     const groupCounts: number[] = []
@@ -231,7 +254,7 @@ const Proxies: React.FC = () => {
             } catch {
               // ignore
             } finally {
-              if (isActive()) mutate()
+              if (isActive()) scheduleMutate()
             }
           })
           result.push(promise)
@@ -247,11 +270,23 @@ const Proxies: React.FC = () => {
         await Promise.all(result)
       } finally {
         if (isActive()) {
+          clearMutateTimer()
+          mutate()
           setDelaying((prev) => ({ ...prev, [groupName]: false }))
         }
       }
     },
-    [allProxies, groups, isOpen, searchValue, delayTestConcurrency, mutate, setIsOpen]
+    [
+      allProxies,
+      clearMutateTimer,
+      groups,
+      isOpen,
+      searchValue,
+      delayTestConcurrency,
+      mutate,
+      scheduleMutate,
+      setIsOpen
+    ]
   )
 
   const calcCols = useCallback((): number => {

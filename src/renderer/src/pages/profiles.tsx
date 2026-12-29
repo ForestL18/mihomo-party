@@ -169,11 +169,11 @@ const Profiles: React.FC = () => {
         failed = true
         alert(e)
       } finally {
+        const fresh = await mutateProfileConfig().catch(() => undefined)
         pendingReordersRef.current--
-        await mutateProfileConfig()
         window.electron.ipcRenderer.send('updateTrayMenu')
         if (failed && pendingReordersRef.current === 0) {
-          setSortedItems(latestServerItemsRef.current)
+          setSortedItems(fresh?.items ?? latestServerItemsRef.current)
         }
       }
     })

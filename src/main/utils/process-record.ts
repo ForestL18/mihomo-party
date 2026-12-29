@@ -132,6 +132,17 @@ async function inspectOrStop(
     await sleep(50)
     if ((await inspectUnix(pid))?.stamp !== current.stamp) return
   } while (Date.now() < deadline)
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return
+    throw error
+  }
+  const killDeadline = Date.now() + 1000
+  do {
+    await sleep(50)
+    if ((await inspectUnix(pid))?.stamp !== current.stamp) return
+  } while (Date.now() < killDeadline)
   throw new Error('Process did not exit')
 }
 

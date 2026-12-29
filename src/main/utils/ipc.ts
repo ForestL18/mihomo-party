@@ -48,6 +48,7 @@ import {
 import {
   startSubStoreFrontendServer,
   startSubStoreBackendServer,
+  restartSubStoreBackendIfRunning,
   stopSubStoreFrontendServer,
   stopSubStoreBackendServer,
   downloadSubStore,
@@ -217,8 +218,8 @@ export function registerIpcMainHandlers(): void {
     'getProviderSource',
     ipcErrorWrapper((_, kind, name) => getProviderSource(kind, name))
   )
-  ipcMain.handle('downloadAndInstallUpdate', (_e, version) =>
-    ipcErrorWrapper(downloadAndInstallUpdate)(version)
+  ipcMain.handle('downloadAndInstallUpdate', (_e, version, sha512) =>
+    ipcErrorWrapper(downloadAndInstallUpdate)(version, sha512)
   )
   ipcMain.handle('checkUpdate', ipcErrorWrapper(checkUpdate))
   ipcMain.handle('getVersion', () => app.getVersion())
@@ -227,7 +228,9 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('setupFirewall', ipcErrorWrapper(setupFirewall))
   ipcMain.handle('getInterfaces', getInterfaces)
   ipcMain.handle('webdavBackup', ipcErrorWrapper(webdavBackup))
-  ipcMain.handle('webdavRestore', (_e, filename) => ipcErrorWrapper(webdavRestore)(filename))
+  ipcMain.handle('webdavRestore', (_e, filename) =>
+    ipcErrorWrapper(webdavRestore)(filename, { relaunch: true })
+  )
   ipcMain.handle('listWebdavBackups', ipcErrorWrapper(listWebdavBackups))
   ipcMain.handle('webdavDelete', (_e, filename) => ipcErrorWrapper(webdavDelete)(filename))
   ipcMain.handle('registerShortcut', (_e, oldShortcut, newShortcut, action) =>
@@ -238,6 +241,9 @@ export function registerIpcMainHandlers(): void {
   )
   ipcMain.handle('stopSubStoreFrontendServer', () => ipcErrorWrapper(stopSubStoreFrontendServer)())
   ipcMain.handle('startSubStoreBackendServer', () => ipcErrorWrapper(startSubStoreBackendServer)())
+  ipcMain.handle('restartSubStoreBackendIfRunning', () =>
+    ipcErrorWrapper(restartSubStoreBackendIfRunning)()
+  )
   ipcMain.handle('stopSubStoreBackendServer', () => ipcErrorWrapper(stopSubStoreBackendServer)())
   ipcMain.handle('downloadSubStore', () => ipcErrorWrapper(downloadSubStore)())
   ipcMain.handle('subStorePort', () => ipcErrorWrapper(ensureBackendPort)())

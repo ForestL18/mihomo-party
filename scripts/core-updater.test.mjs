@@ -273,3 +273,84 @@ test('rollbackCoreBinary removes backup file inside elevated rollback script', a
   assert.match(await readFile(corePath, 'utf8'), /v1\.19\.34/)
   assert.equal(existsSync(backupPath), false)
 })
+
+test('prepareCoreUpgrade fails closed when mihomo-alpha checksums fetch fails or omits asset', async () => {
+  const zip = new AdmZip()
+  zip.addFile('mihomo-windows-amd64-v3.exe', Buffer.from('MZ-fake'))
+  const zipBuffer = zip.toBuffer()
+  const assetName = 'mihomo-windows-amd64-v3-beta-failclosed.zip'
+
+  // Network error fetching checksums.txt must reject.
+  globalThis.coreUpdaterAxios = async (url) => {
+    if (url.endsWith('/version.txt')) return { data: 'beta-failclosed\n' }
+    if (url.endsWith('/checksums.txt')) throw new Error('checksums 503')
+    if (url.endsWith(assetName)) return { data: zipBuffer }
+    throw new Error('unexpected url: ' + url)
+  }
+  await assert.rejects(
+    updater.prepareCoreUpgrade({
+      core: 'mihomo-alpha',
+      corePath: join(dir, 'mihomo-alpha-fc.exe'),
+      currentVersion: 'beta-old',
+      platform: 'win32',
+      arch: 'x64'
+    }),
+    /checksums 503/
+  )
+
+  // Missing entry in checksums.txt must also reject.
+  globalThis.coreUpdaterAxios = async (url) => {
+    if (url.endsWith('/version.txt')) return { data: 'beta-failclosed\n' }
+    if (url.endsWith('/checksums.txt')) return { data: `${'a'.repeat(64)}  ./other-asset.zip\n` }
+    if (url.endsWith(assetName)) return { data: zipBuffer }
+    throw new Error('unexpected url: ' + url)
+  }
+  await assert.rejects(
+    updater.prepareCoreUpgrade({
+      core: 'mihomo-alpha',
+      corePath: join(dir, 'mihomo-alpha-fc.exe'),
+      currentVersion: 'beta-old',
+      platform: 'win32',
+      arch: 'x64'
+    }),
+    /checksum entry not found/
+  )
+})
+
+test('installCoreBinary elevated swap preserves target file permissions on Linux', async (t) => {
+  const { mkdir, stat } = await import('node:fs/promises')
+  const roDir = join(dir, 'ro-core-dir')
+  const corePath = join(roDir, 'mihomo')
+  const stagedPath = join(dir, 'mihomo-staged-elev')
+  const fakeBinDir = join(dir, 'fake-bin-perm')
+  const fakePkexec = join(fakeBinDir, 'pkexec')
+  await mkdir(roDir, { recursive: true })
+  await mkdir(fakeBinDir, { recursive: true })
+  await writeFile(corePath, makeShellBinary('v1.19.34'))
+  await chmod(corePath, 0o750)
+  await writeFile(stagedPath, makeShellBinary('v1.19.35'))
+  await chmod(stagedPath, 0o600)
+  // Fake pkexec temporarily makes roDir writable, executes the swap script, then restores roDir.
+  await writeFile(
+    fakePkexec,
+    `#!/bin/sh\nchmod 0755 ${JSON.stringify(roDir)}\n"$@"\nstatus=$?\nexit $status\n`
+  )
+  await chmod(fakePkexec, 0o755)
+  await chmod(roDir, 0o555)
+
+  const origPath = process.env.PATH
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+  process.env.PATH = `${fakeBinDir}:${origPath}`
+  t.after(async () => {
+    process.env.PATH = origPath
+    Object.defineProperty(process, 'platform', origPlatform)
+    await chmod(roDir, 0o755).catch(() => {})
+  })
+
+  const backup = await updater.installCoreBinary(stagedPath, corePath)
+  assert.equal(backup.usedElevation, true)
+  const mode = (await stat(corePath)).mode & 0o777
+  assert.equal(mode, 0o750)
+  assert.match(await readFile(corePath, 'utf8'), /v1\.19\.35/)
+})

@@ -31,6 +31,7 @@ const UpdaterButton: React.FC<Props> = (props) => {
         <UpdaterModal
           version={latest.version}
           changelog={latest.changelog}
+          sha512={latest.sha512}
           onClose={() => {
             setOpenModal(false)
           }}

@@ -19,6 +19,7 @@ const Actions: React.FC = () => {
   const { t } = useTranslation()
   const [newVersion, setNewVersion] = useState('')
   const [changelog, setChangelog] = useState('')
+  const [sha512, setSha512] = useState<string | undefined>(undefined)
   const [openUpdate, setOpenUpdate] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [showResetConfirm, setShowResetConfirm] = useState(false)
@@ -30,6 +31,7 @@ const Actions: React.FC = () => {
           onClose={() => setOpenUpdate(false)}
           version={newVersion}
           changelog={changelog}
+          sha512={sha512}
         />
       )}
       {showResetConfirm && (
@@ -61,6 +63,7 @@ const Actions: React.FC = () => {
                 if (version) {
                   setNewVersion(version.version)
                   setChangelog(version.changelog)
+                  setSha512(version.sha512)
                   setOpenUpdate(true)
                 } else {
                   new window.Notification(t('actions.update.upToDate.title'), {

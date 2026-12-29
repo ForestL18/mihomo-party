@@ -1,7 +1,9 @@
 import { getAppConfig, getControledMihomoConfig, patchAppConfig } from '../config'
+import { hasRunningCore, isCoreBusyOrStopping } from '../core/manager'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { promisify } from 'util'
 import { execFile, execFileSync } from 'child_process'
+import { readFile } from 'fs/promises'
 import { sysProxyBinPath, sysProxyLockPath, sysProxyStatePath } from '../utils/dirs'
 import { net } from 'electron'
 
@@ -61,7 +63,9 @@ export interface SysProxyStatus {
 
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
 let sysProxyRetryPaused = false
+let sysProxyShuttingDown = false
 let sysProxyShutdownDisabled = false
+let lastPartyPacPort = 0
 let lastSyncTime = 0
 let proxyPending = Promise.resolve()
 
@@ -90,10 +94,24 @@ function queueSysProxy<T>(action: () => Promise<T>): Promise<T> {
 }
 
 function isLocalLoopbackHost(host?: string): boolean {
-  const normalized = (host || '').trim().toLowerCase()
+  const normalized = normalizeHost(host || '')
   return (
     !normalized || normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
   )
+}
+
+function formatProxyHost(host?: string): string {
+  let normalized = (host || '').trim()
+  if (normalized.startsWith('[') && normalized.endsWith(']')) {
+    normalized = normalized.slice(1, -1).trim()
+  }
+  if (!normalized) return '127.0.0.1'
+  return normalized.includes(':') ? `[${normalized}]` : normalized
+}
+
+export function beginSysProxyShutdown(): void {
+  sysProxyShuttingDown = true
+  pauseSysProxyRetry(true)
 }
 
 export function isSysProxyShutdownDisabled(): boolean {
@@ -102,6 +120,7 @@ export function isSysProxyShutdownDisabled(): boolean {
 
 export function resetSysProxyShutdownDisabled(): void {
   sysProxyShutdownDisabled = false
+  sysProxyShuttingDown = false
 }
 
 export function claimSysProxySession(autorun?: boolean): Promise<void> {
@@ -187,7 +206,7 @@ function matchesPartyManualProxy(
   expectedHost: string,
   expectedPort: number
 ): boolean {
-  if (!status.proxy?.enable) return false
+  if (!status.proxy?.enable || expectedPort <= 0) return false
   const servers = status.proxy.servers
   if (!servers || typeof servers !== 'object') return false
   const portStr = String(expectedPort)
@@ -205,12 +224,16 @@ function matchesPartyManualProxy(
 
 function matchesPartyPacProxy(status: SysProxyStatus, expectedHost: string): boolean {
   if (!status.pac?.enable || !status.pac.url) return false
+  if (pacPort <= 0 && lastPartyPacPort <= 0) return false
   try {
     const parsed = new URL(status.pac.url.trim())
+    const portMatches =
+      (pacPort > 0 && parsed.port === String(pacPort)) ||
+      (lastPartyPacPort > 0 && parsed.port === String(lastPartyPacPort))
     return (
       parsed.protocol === 'http:' &&
       parsed.pathname === '/pac' &&
-      parsed.port !== '' &&
+      portMatches &&
       isSameProxyHost(parsed.hostname, expectedHost)
     )
   } catch {
@@ -222,7 +245,7 @@ export function syncSysProxyState(
   onStateChanged?: () => void,
   options?: { force?: boolean }
 ): Promise<void> {
-  if (sysProxyRetryPaused || triggerSysProxyTimer !== null) {
+  if (sysProxyShuttingDown || sysProxyRetryPaused || triggerSysProxyTimer !== null) {
     return Promise.resolve()
   }
   const now = Date.now()
@@ -231,7 +254,7 @@ export function syncSysProxyState(
   }
   lastSyncTime = now
   return queueSysProxy(async () => {
-    if (sysProxyRetryPaused || triggerSysProxyTimer !== null) return
+    if (sysProxyShuttingDown || sysProxyRetryPaused || triggerSysProxyTimer !== null) return
     const { sysProxy } = await getAppConfig()
     const status = await querySysProxyStatus()
     if (!status) return
@@ -247,6 +270,8 @@ export function syncSysProxyState(
       onStateChanged?.()
       return
     }
+
+    if (isCoreBusyOrStopping() || !hasRunningCore()) return
 
     const expectedHost = sysProxy?.host || '127.0.0.1'
     const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
@@ -266,24 +291,25 @@ export function syncSysProxyState(
     const prevMode = sysProxy?.mode
     if (prevMode !== detectedMode) {
       await patchAppConfig({
-        sysProxy: { ...sysProxy, enable: false, mode: detectedMode }
+        sysProxy: { enable: false, mode: detectedMode }
       })
     }
 
+    if (sysProxyShuttingDown) return
     sysProxyShutdownDisabled = false
     try {
       await enableSysProxy()
     } catch {
       if (prevMode !== detectedMode) {
         await patchAppConfig({
-          sysProxy: { ...sysProxy, enable: false, mode: prevMode }
+          sysProxy: { enable: false, mode: prevMode }
         }).catch(() => {})
       }
       return
     }
 
     await patchAppConfig({
-      sysProxy: { ...sysProxy, enable: true, mode: detectedMode }
+      sysProxy: { enable: true, mode: detectedMode }
     }).catch(() => {})
     onStateChanged?.()
   })
@@ -301,6 +327,20 @@ export function pauseSysProxyRetry(paused: boolean): void {
 // slow sysproxy CLI must finish before a later disable closes its PAC port.
 export function triggerSysProxy(enable: boolean): Promise<void> {
   return queueSysProxy(() => applySysProxy(enable))
+}
+
+// Disable OS proxy only when Party's own state file records that Party previously enabled it.
+export function disableSysProxyIfOwned(): Promise<void> {
+  return queueSysProxy(async () => {
+    try {
+      const raw = await readFile(sysProxyStatePath(), 'utf8')
+      const parsed = JSON.parse(raw) as { proxy_enabled?: boolean }
+      if (parsed?.proxy_enabled !== true) return
+    } catch {
+      return
+    }
+    await applySysProxy(false)
+  })
 }
 
 // Atomically apply OS system proxy state and persist appConfig.sysProxy.enable
@@ -324,10 +364,11 @@ export function setSysProxyEnabled(enable: boolean): Promise<boolean> {
 // the OS system proxy inside the same queue, preventing mode-switch sync races.
 export function saveAndEnableSysProxy(patch: Partial<ISysProxyConfig>): Promise<boolean> {
   return queueSysProxy(async () => {
-    const { sysProxy: current } = await getAppConfig()
     const { enable: _ignored, ...rest } = patch
     void _ignored
-    await patchAppConfig({ sysProxy: { ...current, ...rest, enable: current?.enable ?? false } })
+    if (Object.keys(rest).length > 0) {
+      await patchAppConfig({ sysProxy: rest as ISysProxyConfig })
+    }
     try {
       await applySysProxy(true)
     } catch (error) {
@@ -345,7 +386,14 @@ export function toggleSysProxy(): Promise<boolean> {
       sysProxy: { enable }
     } = await getAppConfig()
     const next = !enable
-    await applySysProxy(next)
+    try {
+      await applySysProxy(next)
+    } catch (error) {
+      if (next) {
+        await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+      }
+      throw error
+    }
     await patchAppConfig({ sysProxy: { enable: next } })
     return next
   })
@@ -353,6 +401,7 @@ export function toggleSysProxy(): Promise<boolean> {
 
 export function refreshSysProxyIfEnabled(): Promise<void> {
   return queueSysProxy(async () => {
+    if (sysProxyShuttingDown) return
     const {
       sysProxy: { enable }
     } = await getAppConfig()
@@ -374,6 +423,7 @@ async function applySysProxy(enable: boolean): Promise<void> {
     await disableSysProxy()
     return
   }
+  if (sysProxyShuttingDown) return
   sysProxyShutdownDisabled = false
   const { sysProxy } = await getAppConfig()
   const canApplyOffline = isLocalLoopbackHost(sysProxy?.host)
@@ -382,8 +432,21 @@ async function applySysProxy(enable: boolean): Promise<void> {
   } else if (!sysProxyRetryPaused) {
     triggerSysProxyTimer = setTimeout(() => {
       triggerSysProxyTimer = null
-      if (sysProxyRetryPaused) return
-      void refreshSysProxyIfEnabled().catch(() => {})
+      if (sysProxyRetryPaused || sysProxyShuttingDown) return
+      void queueSysProxy(async () => {
+        if (sysProxyRetryPaused || sysProxyShuttingDown) return
+        const {
+          sysProxy: { enable: stillEnabled }
+        } = await getAppConfig()
+        if (!stillEnabled) return
+        try {
+          await applySysProxy(true)
+        } catch {
+          if (net.isOnline()) {
+            await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+          }
+        }
+      }).catch(() => {})
     }, 5000)
   }
 }
@@ -391,6 +454,7 @@ async function applySysProxy(enable: boolean): Promise<void> {
 async function enableSysProxy(): Promise<void> {
   const { sysProxy } = await getAppConfig()
   const { mode, host, bypass = getDefaultBypass() } = sysProxy
+  const formattedHost = formatProxyHost(host)
   await startPacServer(sysProxy)
   try {
     const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
@@ -399,12 +463,13 @@ async function enableSysProxy(): Promise<void> {
         if (!pacPort) throw new Error('PAC server is not listening')
         await execFilePromise(
           sysProxyBinPath(),
-          ['pac', '--url', `http://${host || '127.0.0.1'}:${pacPort}/pac`, ...guardArgs()],
+          ['pac', '--url', `http://${formattedHost}:${pacPort}/pac`, ...guardArgs()],
           {
             windowsHide: true,
             timeout: 10_000
           }
         )
+        lastPartyPacPort = pacPort
         break
       }
 
@@ -413,14 +478,7 @@ async function enableSysProxy(): Promise<void> {
         const bypassStr = (bypass ?? []).join(sep)
         await execFilePromise(
           sysProxyBinPath(),
-          [
-            'proxy',
-            '--server',
-            `${host || '127.0.0.1'}:${port}`,
-            '--bypass',
-            bypassStr,
-            ...guardArgs()
-          ],
+          ['proxy', '--server', `${formattedHost}:${port}`, '--bypass', bypassStr, ...guardArgs()],
           {
             windowsHide: true,
             timeout: 10_000
@@ -441,15 +499,23 @@ async function disableSysProxy(): Promise<void> {
     windowsHide: true,
     timeout: 10_000
   })
+  if (sysProxyShuttingDown) {
+    sysProxyShutdownDisabled = true
+  }
 }
 
-export function disableSysProxySync(): boolean {
+export function disableSysProxySync(forShutdown = true): boolean {
+  if (forShutdown) {
+    beginSysProxyShutdown()
+  }
   try {
     execFileSync(sysProxyBinPath(), ['disable', ...guardArgs()], {
       windowsHide: true,
       timeout: 4000
     })
-    sysProxyShutdownDisabled = true
+    if (forShutdown) {
+      sysProxyShutdownDisabled = true
+    }
     return true
   } catch {
     return false

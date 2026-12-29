@@ -65,15 +65,17 @@ function mergeProxies(
 ): IMihomoProxies {
   if (!proxiesData.proxies.GLOBAL) throw new Error('GLOBAL proxy not found')
   const merged: IMihomoProxies['proxies'] = Object.create(null)
+  Object.assign(merged, proxiesData.proxies)
 
   for (const provider of Object.values(providersData.providers)) {
     if (provider.name === 'default' || provider.vehicleType === 'Compatible') continue
     for (const proxy of provider.proxies ?? []) {
-      merged[proxy.name] = { ...proxy, 'provider-name': provider.name }
+      const existing = merged[proxy.name]
+      merged[proxy.name] = existing
+        ? { ...proxy, ...existing, 'provider-name': provider.name }
+        : { ...proxy, 'provider-name': provider.name }
     }
   }
-
-  Object.assign(merged, proxiesData.proxies)
 
   return { proxies: merged }
 }
@@ -262,7 +264,9 @@ let collecting = false
 export function setWindowCollection(enabled: boolean): void {
   collecting = enabled
   syncStreams()
-  if (!enabled) mainWindow?.webContents.send('collectionPaused')
+  if (!enabled && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('collectionPaused')
+  }
 }
 
 function flushLogs(): void {
@@ -278,23 +282,46 @@ function receive(stream: Stream, data: string): void {
   const value = JSON.parse(data)
   switch (stream) {
     case 'traffic':
-      if (collecting || process.platform === 'darwin')
-        mainWindow?.webContents.send('mihomoTraffic', value)
-      if (process.platform !== 'linux') {
-        tray?.setToolTip(
-          '↑' +
-            `${calcTraffic(value.up)}/s`.padStart(9) +
-            '\n↓' +
-            `${calcTraffic(value.down)}/s`.padStart(9)
-        )
+      if (
+        (collecting || process.platform === 'darwin') &&
+        mainWindow &&
+        !mainWindow.isDestroyed()
+      ) {
+        try {
+          mainWindow.webContents.send('mihomoTraffic', value)
+        } catch {
+          // ignore
+        }
       }
-      floatingWindow?.webContents.send('mihomoTraffic', value)
+      if (process.platform !== 'linux' && tray && !tray.isDestroyed()) {
+        try {
+          tray.setToolTip(
+            '↑' +
+              `${calcTraffic(value.up)}/s`.padStart(9) +
+              '\n↓' +
+              `${calcTraffic(value.down)}/s`.padStart(9)
+          )
+        } catch {
+          // ignore
+        }
+      }
+      if (floatingWindow && !floatingWindow.isDestroyed()) {
+        try {
+          floatingWindow.webContents.send('mihomoTraffic', value)
+        } catch {
+          // ignore
+        }
+      }
       break
     case 'memory':
-      mainWindow?.webContents.send('mihomoMemory', value)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mihomoMemory', value)
+      }
       break
     case 'connections':
-      mainWindow?.webContents.send('mihomoConnections', value)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mihomoConnections', value)
+      }
       break
     case 'logs':
       value.receivedAt = Date.now()

@@ -29,21 +29,28 @@ const WebdavConfig: React.FC = () => {
   const inFlightCountRef = useRef(0)
   const patchSeqRef = useRef(0)
   const lastPatchFailedRef = useRef(false)
+  const lastSyncedServerRef = useRef<string | null>(null)
   const inFlightPatchRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
-    if (
-      appConfig &&
-      !timerRef.current &&
-      inFlightCountRef.current === 0 &&
-      !lastPatchFailedRef.current
-    ) {
-      setWebdav({
-        webdavUrl: appConfig.webdavUrl,
-        webdavUsername: appConfig.webdavUsername,
-        webdavPassword: appConfig.webdavPassword,
-        webdavDir: appConfig.webdavDir ?? 'mihomo-party'
-      })
+    if (!appConfig) return
+    const nextServer = {
+      webdavUrl: appConfig.webdavUrl,
+      webdavUsername: appConfig.webdavUsername,
+      webdavPassword: appConfig.webdavPassword,
+      webdavDir: appConfig.webdavDir ?? 'mihomo-party'
+    }
+    const nextServerKey = JSON.stringify(nextServer)
+    const serverChanged =
+      lastSyncedServerRef.current !== null && lastSyncedServerRef.current !== nextServerKey
+    if (!timerRef.current && inFlightCountRef.current === 0) {
+      if (serverChanged) {
+        lastPatchFailedRef.current = false
+      }
+      if (!lastPatchFailedRef.current) {
+        lastSyncedServerRef.current = nextServerKey
+        setWebdav(nextServer)
+      }
     }
   }, [appConfig])
 
@@ -182,7 +189,7 @@ const WebdavConfig: React.FC = () => {
             }}
           />
         </SettingItem>
-        <div className="flex justify0between">
+        <div className="flex justify-between">
           <Button isLoading={backuping} fullWidth size="sm" className="mr-1" onPress={handleBackup}>
             {t('webdav.backup')}
           </Button>

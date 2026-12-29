@@ -94,10 +94,10 @@ const Override: React.FC = () => {
           failed = true
           alert(e)
         } finally {
+          const fresh = await mutateOverrideConfig().catch(() => undefined)
           pendingReordersRef.current--
-          await mutateOverrideConfig()
           if (failed && pendingReordersRef.current === 0) {
-            setSortedItems(latestServerItemsRef.current)
+            setSortedItems(fresh?.items ?? latestServerItemsRef.current)
           }
         }
       })
@@ -174,7 +174,9 @@ const Override: React.FC = () => {
             isIconOnly
             className="app-nodrag"
             onPress={() => {
-              open('https://github.com/ForestL18/clash-party-docs/blob/master/pages/docs/guide/override/yaml.mdx')
+              open(
+                'https://github.com/ForestL18/clash-party-docs/blob/master/pages/docs/guide/override/yaml.mdx'
+              )
             }}
           >
             <HiOutlineDocumentText className="text-lg" />

@@ -1,18 +1,27 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import axios from 'axios'
 import yaml from 'yaml'
 import { app, shell } from 'electron'
 import { getControledMihomoConfig } from '../config'
 import { dataDir, exeDir, exePath, isPortable, resourcesFilesDir } from '../utils/dirs'
 import { setQuitAction } from '../utils/quit-actions'
-import { copyFile, rename, rm, writeFile } from 'fs/promises'
+import { copyFile, readFile, rename, rm, writeFile } from 'fs/promises'
 import path from 'path'
 import { existsSync } from 'fs'
 import os from 'os'
-import { exec, execSync, spawn } from 'child_process'
+import { execFile, execSync, spawn } from 'child_process'
 import { promisify } from 'util'
 
 let activeAppUpdate: Promise<void> | undefined
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+function verifySha512(buf: Buffer, expectedBase64: string): boolean {
+  const actual = createHash('sha512').update(buf).digest('base64')
+  return actual === expectedBase64.trim()
+}
 
 export async function checkUpdate(): Promise<IAppVersion | undefined> {
   const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
@@ -37,16 +46,16 @@ export async function checkUpdate(): Promise<IAppVersion | undefined> {
   }
 }
 
-export function downloadAndInstallUpdate(version: string): Promise<void> {
+export function downloadAndInstallUpdate(version: string, sha512?: string): Promise<void> {
   if (activeAppUpdate) return activeAppUpdate
-  const run = downloadAndInstallUpdateInternal(version).finally(() => {
+  const run = downloadAndInstallUpdateInternal(version, sha512).finally(() => {
     if (activeAppUpdate === run) activeAppUpdate = undefined
   })
   activeAppUpdate = run
   return run
 }
 
-async function downloadAndInstallUpdateInternal(version: string): Promise<void> {
+async function downloadAndInstallUpdateInternal(version: string, sha512?: string): Promise<void> {
   const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
   const baseUrl = `https://github.com/ForestL18/mihomo-party/releases/download/v${version}/`
   const fileMap = {
@@ -77,7 +86,15 @@ async function downloadAndInstallUpdateInternal(version: string): Promise<void> 
   const destPath = path.join(dataDir(), file)
   let tempPath: string | undefined
   try {
-    if (!existsSync(destPath)) {
+    let needDownload = !existsSync(destPath)
+    if (!needDownload && sha512) {
+      const existing = await readFile(destPath).catch(() => undefined)
+      if (!existing || !verifySha512(existing, sha512)) {
+        await rm(destPath, { force: true }).catch(() => {})
+        needDownload = true
+      }
+    }
+    if (needDownload) {
       const res = await axios.get(`${baseUrl}${file}`, {
         responseType: 'arraybuffer',
         proxy: {
@@ -89,8 +106,12 @@ async function downloadAndInstallUpdateInternal(version: string): Promise<void> 
           'Content-Type': 'application/octet-stream'
         }
       })
+      const payload = Buffer.from(res.data)
+      if (sha512 && !verifySha512(payload, sha512)) {
+        throw new Error('Update package checksum mismatch')
+      }
       tempPath = `${destPath}.${randomUUID()}`
-      await writeFile(tempPath, Buffer.from(res.data))
+      await writeFile(tempPath, payload)
       await rename(tempPath, destPath)
       tempPath = undefined
     }
@@ -132,10 +153,18 @@ async function downloadAndInstallUpdateInternal(version: string): Promise<void> 
     }
     if (file.endsWith('.pkg')) {
       try {
-        const execPromise = promisify(exec)
-        const shellCmd = `installer -pkg ${destPath.replace(' ', '\\\\ ')} -target /`
-        const command = `do shell script "${shellCmd}" with administrator privileges`
-        await execPromise(`osascript -e '${command}'`)
+        const execFilePromise = promisify(execFile)
+        const cmd = ['installer', '-pkg', destPath, '-target', '/'].map(shellQuote).join(' ')
+        await execFilePromise('osascript', [
+          '-e',
+          'on run argv',
+          '-e',
+          'do shell script (item 1 of argv) with administrator privileges',
+          '-e',
+          'end run',
+          '--',
+          cmd
+        ])
         setQuitAction(() => app.relaunch())
         app.quit()
       } catch {

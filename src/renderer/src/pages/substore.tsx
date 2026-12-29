@@ -86,24 +86,26 @@ const SubStore: React.FC = () => {
               isDisabled={isUpdating}
               onPress={async () => {
                 if (activeSubStoreUpdate) return
-                const run = (async (): Promise<void> => {
-                  try {
-                    new Notification(t('substore.updating'))
-                    notifySubStoreUpdate(true)
-                    await downloadSubStore()
-                    await stopSubStoreBackendServer()
-                    await startSubStoreBackendServer()
-                    await new Promise((resolve) => setTimeout(resolve, 1000))
-                    await stopSubStoreFrontendServer()
-                    await startSubStoreFrontendServer()
-                    new Notification(t('substore.updateCompleted'))
-                  } catch (e) {
-                    new Notification(`${t('substore.updateFailed')}: ${e}`)
-                  }
-                })().finally(() => {
-                  if (activeSubStoreUpdate === run) activeSubStoreUpdate = undefined
-                  notifySubStoreUpdate(false, true)
-                })
+                const run = Promise.resolve()
+                  .then(async (): Promise<void> => {
+                    try {
+                      new Notification(t('substore.updating'))
+                      notifySubStoreUpdate(true)
+                      await downloadSubStore()
+                      await stopSubStoreBackendServer()
+                      await startSubStoreBackendServer()
+                      await new Promise((resolve) => setTimeout(resolve, 1000))
+                      await stopSubStoreFrontendServer()
+                      await startSubStoreFrontendServer()
+                      new Notification(t('substore.updateCompleted'))
+                    } catch (e) {
+                      new Notification(`${t('substore.updateFailed')}: ${e}`)
+                    }
+                  })
+                  .finally(() => {
+                    if (activeSubStoreUpdate === run) activeSubStoreUpdate = undefined
+                    notifySubStoreUpdate(false, true)
+                  })
                 activeSubStoreUpdate = run
                 await run
               }}

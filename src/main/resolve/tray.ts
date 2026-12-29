@@ -436,13 +436,16 @@ async function updateTrayMenu(popup = true): Promise<void> {
   const gen = ++trayMenuGeneration
   const currentTray = tray
   if (!currentTray || currentTray.isDestroyed()) return
-  if (popup) {
-    await syncSysProxyState(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('appConfigUpdated')
-      }
-      ipcMain.emit('updateFloatingWindow')
-    }).catch(() => {})
+  if (popup || process.platform === 'linux') {
+    await syncSysProxyState(
+      () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('appConfigUpdated')
+        }
+        ipcMain.emit('updateFloatingWindow')
+      },
+      popup ? { force: true } : undefined
+    ).catch(() => {})
     if (gen !== trayMenuGeneration || tray !== currentTray || currentTray.isDestroyed()) return
   }
   const menu = await buildContextMenu()
@@ -457,23 +460,27 @@ async function updateTrayMenu(popup = true): Promise<void> {
 export async function copyEnv(type: 'bash' | 'cmd' | 'powershell'): Promise<void> {
   const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
   const { sysProxy } = await getAppConfig()
-  const { host } = sysProxy
+  let rawHost = (sysProxy.host || '').trim()
+  if (rawHost.startsWith('[') && rawHost.endsWith(']')) {
+    rawHost = rawHost.slice(1, -1).trim()
+  }
+  const formattedHost = !rawHost ? '127.0.0.1' : rawHost.includes(':') ? `[${rawHost}]` : rawHost
   switch (type) {
     case 'bash': {
       clipboard.writeText(
-        `export https_proxy=http://${host || '127.0.0.1'}:${mixedPort} http_proxy=http://${host || '127.0.0.1'}:${mixedPort} all_proxy=http://${host || '127.0.0.1'}:${mixedPort}`
+        `export https_proxy=http://${formattedHost}:${mixedPort} http_proxy=http://${formattedHost}:${mixedPort} all_proxy=http://${formattedHost}:${mixedPort}`
       )
       break
     }
     case 'cmd': {
       clipboard.writeText(
-        `set http_proxy=http://${host || '127.0.0.1'}:${mixedPort}\r\nset https_proxy=http://${host || '127.0.0.1'}:${mixedPort}`
+        `set http_proxy=http://${formattedHost}:${mixedPort}\r\nset https_proxy=http://${formattedHost}:${mixedPort}`
       )
       break
     }
     case 'powershell': {
       clipboard.writeText(
-        `$env:HTTP_PROXY="http://${host || '127.0.0.1'}:${mixedPort}"; $env:HTTPS_PROXY="http://${host || '127.0.0.1'}:${mixedPort}"`
+        `$env:HTTP_PROXY="http://${formattedHost}:${mixedPort}"; $env:HTTPS_PROXY="http://${formattedHost}:${mixedPort}"`
       )
       break
     }

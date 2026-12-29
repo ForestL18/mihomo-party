@@ -1,5 +1,5 @@
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, Button } from '@heroui/react'
-import { relaunchApp, webdavDelete, webdavRestore } from '@renderer/utils/ipc'
+import { webdavDelete, webdavRestore } from '@renderer/utils/ipc'
 import React, { useState } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
@@ -44,7 +44,6 @@ const WebdavRestoreModal: React.FC<Props> = (props) => {
                     setRestoring(true)
                     try {
                       await webdavRestore(filename)
-                      await relaunchApp()
                     } catch (e) {
                       alert(t('common.error.restoreFailed', { error: e }))
                     } finally {

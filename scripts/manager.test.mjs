@@ -35,7 +35,7 @@ const services = `
   }
   export const forgetCore=async()=>state().forgotten++
   export const reserveIndependentCore=async()=>state().reserve?.()
-  export const recordIndependentCore=async(pid,controllerId)=>({pid,controllerId,stamp:'a'.repeat(16)})
+  export const recordIndependentCore=async(pid,controllerId)=>state().recordCore ? await state().recordCore(pid,controllerId) : ({pid,controllerId,stamp:'a'.repeat(16)})
   export const saveProcessRecord=async()=>{}
   export const stopRecordedProcess=async()=>{}
   export const stopOrphanedCoreProcess=async(match)=>{
@@ -46,7 +46,8 @@ const services = `
   export const dataDir=()=>state().dir
   export const logPath=()=>dataDir()+'/test.log'
   export const mihomoCoreDir=()=>'.', mihomoCorePath=dataDir, mihomoTestDir=dataDir,
-    mihomoProfileWorkDir=dataDir, mihomoWorkConfigPath=dataDir, mihomoWorkDir=dataDir
+    mihomoProfileWorkDir=dataDir, mihomoWorkConfigPath=dataDir, mihomoWorkDir=dataDir,
+    sysProxyBinPath=dataDir
   export const generateProfile=async()=>{
     state().generated++
     await state().generate?.()
@@ -131,6 +132,10 @@ const services = `
         on:(event, handler)=>{
           globalThis.managerWatchers?.[event]?.push(handler)
           return api
+        },
+        close:async()=>{
+          const s = state()
+          if (s) s.watcherClosed = (s.watcherClosed ?? 0) + 1
         }
       }
       return api
@@ -1200,4 +1205,32 @@ test('external /upgrade on a resumed native-light core stops attached core, clea
   assert.equal(state.orphanChecks[0].endpoint, resumedEndpoint)
   assert.equal(state.children.length, 1)
   assert.equal(state.children[0].exitCode, null)
+})
+
+test('TunPermissionError takes precedence over recordIndependentCore failure during detached start', async (t) => {
+  const state = await fixture(t)
+  state.controled = { tun: { enable: true } }
+  state.recordCore = async () => {
+    throw new Error('record failed')
+  }
+  state.waitForController = async (_proc, _probe, _timeout, { TunPermissionError }) => {
+    throw new TunPermissionError('tun permission denied')
+  }
+  await assert.rejects(manager.startOrResumeCore(), /tun\.error\.tunPermissionDenied/)
+  assert.equal(state.controled.tun.enable, false)
+})
+
+test('applyCoreConfigPatch does not persist mihomo.yaml when patchMihomoConfig fails', async (t) => {
+  const state = await fixture(t)
+  state.patchRuntime = async () => {
+    throw new Error('core api rejected')
+  }
+  await assert.rejects(manager.applyCoreConfigPatch({ mode: 'direct' }), /core api rejected/)
+  assert.deepEqual(state.controledPatches, [])
+})
+
+test('closeMetaUpdateWatcher closes the underlying chokidar watcher', async (t) => {
+  const state = await fixture(t)
+  await manager.closeMetaUpdateWatcher()
+  assert.equal(state.watcherClosed, 1)
 })
