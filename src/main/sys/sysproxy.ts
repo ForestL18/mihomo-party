@@ -7,7 +7,7 @@ import { net } from 'electron'
 
 const execFilePromise = promisify(execFile)
 const GUARD_WAIT = '30s'
-const SYNC_THROTTLE_MS = 2000
+const SYNC_THROTTLE_MS = 300
 
 const DEFAULT_BYPASS_BY_PLATFORM: Record<string, string[]> = {
   linux: ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1'],
@@ -143,6 +143,81 @@ export async function querySysProxyStatus(): Promise<SysProxyStatus | null> {
   }
 }
 
+function normalizeHost(host: string): string {
+  const normalized = host.trim().toLowerCase()
+  if (normalized.startsWith('[') && normalized.endsWith(']')) {
+    return normalized.slice(1, -1)
+  }
+  return normalized
+}
+
+function isSameProxyHost(a: string, b: string): boolean {
+  const na = normalizeHost(a)
+  const nb = normalizeHost(b)
+  if (!na || !nb) return false
+  if (na === nb) return true
+  return isLocalLoopbackHost(na) && isLocalLoopbackHost(nb)
+}
+
+function parseHostPort(raw: string): { host: string; port: string } | null {
+  let value = raw.trim()
+  if (!value) return null
+  const eqIdx = value.indexOf('=')
+  if (eqIdx >= 0) {
+    value = value.slice(eqIdx + 1).trim()
+  }
+  value = value.replace(/^(?:https?|socks5?|socks):\/\//i, '').replace(/\/+$/, '')
+  if (!value) return null
+  if (value.startsWith('[')) {
+    const closeIdx = value.indexOf(']')
+    if (closeIdx < 0 || value[closeIdx + 1] !== ':') return null
+    const host = value.slice(1, closeIdx)
+    const port = value.slice(closeIdx + 2)
+    return host && /^\d+$/.test(port) ? { host, port } : null
+  }
+  const colonIdx = value.lastIndexOf(':')
+  if (colonIdx <= 0) return null
+  const host = value.slice(0, colonIdx)
+  const port = value.slice(colonIdx + 1)
+  return host && /^\d+$/.test(port) ? { host, port } : null
+}
+
+function matchesPartyManualProxy(
+  status: SysProxyStatus,
+  expectedHost: string,
+  expectedPort: number
+): boolean {
+  if (!status.proxy?.enable) return false
+  const servers = status.proxy.servers
+  if (!servers || typeof servers !== 'object') return false
+  const portStr = String(expectedPort)
+  for (const rawEntry of Object.values(servers)) {
+    if (typeof rawEntry !== 'string' || !rawEntry.trim()) continue
+    for (const part of rawEntry.split(';')) {
+      const parsed = parseHostPort(part)
+      if (parsed && parsed.port === portStr && isSameProxyHost(parsed.host, expectedHost)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function matchesPartyPacProxy(status: SysProxyStatus, expectedHost: string): boolean {
+  if (!status.pac?.enable || !status.pac.url) return false
+  try {
+    const parsed = new URL(status.pac.url.trim())
+    return (
+      parsed.protocol === 'http:' &&
+      parsed.pathname === '/pac' &&
+      parsed.port !== '' &&
+      isSameProxyHost(parsed.hostname, expectedHost)
+    )
+  } catch {
+    return false
+  }
+}
+
 export function syncSysProxyState(
   onStateChanged?: () => void,
   options?: { force?: boolean }
@@ -158,16 +233,58 @@ export function syncSysProxyState(
   return queueSysProxy(async () => {
     if (sysProxyRetryPaused || triggerSysProxyTimer !== null) return
     const { sysProxy } = await getAppConfig()
-    if (!sysProxy?.enable) return
     const status = await querySysProxyStatus()
     if (!status) return
-    if (status.proxy?.enable || status.pac?.enable) return
-    await stopPacServer().catch(() => {})
-    await execFilePromise(sysProxyBinPath(), ['disable', ...guardArgs()], {
-      windowsHide: true,
-      timeout: 10_000
+
+    if (sysProxy?.enable) {
+      if (status.proxy?.enable || status.pac?.enable) return
+      await stopPacServer().catch(() => {})
+      await execFilePromise(sysProxyBinPath(), ['disable', ...guardArgs()], {
+        windowsHide: true,
+        timeout: 10_000
+      }).catch(() => {})
+      await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+      onStateChanged?.()
+      return
+    }
+
+    const expectedHost = sysProxy?.host || '127.0.0.1'
+    const { 'mixed-port': mixedPort = 7890 } = await getControledMihomoConfig()
+    const manualMatches = matchesPartyManualProxy(status, expectedHost, mixedPort)
+    const pacMatches = matchesPartyPacProxy(status, expectedHost)
+    if (!manualMatches && !pacMatches) return
+
+    const detectedMode: SysProxyMode =
+      sysProxy?.mode === 'auto'
+        ? pacMatches
+          ? 'auto'
+          : 'manual'
+        : manualMatches
+          ? 'manual'
+          : 'auto'
+
+    const prevMode = sysProxy?.mode
+    if (prevMode !== detectedMode) {
+      await patchAppConfig({
+        sysProxy: { ...sysProxy, enable: false, mode: detectedMode }
+      })
+    }
+
+    sysProxyShutdownDisabled = false
+    try {
+      await enableSysProxy()
+    } catch {
+      if (prevMode !== detectedMode) {
+        await patchAppConfig({
+          sysProxy: { ...sysProxy, enable: false, mode: prevMode }
+        }).catch(() => {})
+      }
+      return
+    }
+
+    await patchAppConfig({
+      sysProxy: { ...sysProxy, enable: true, mode: detectedMode }
     }).catch(() => {})
-    await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
     onStateChanged?.()
   })
 }

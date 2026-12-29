@@ -12,7 +12,7 @@ import { mihomoChangeProxy, mihomoCloseAllConnections, mihomoGroups } from '../c
 import { mainWindow, showMainWindow, triggerMainWindow } from '..'
 import { app, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { dataDir, logDir, mihomoCoreDir, mihomoWorkDir } from '../utils/dirs'
-import { setSysProxyEnabled } from '../sys/sysproxy'
+import { setSysProxyEnabled, syncSysProxyState } from '../sys/sysproxy'
 import {
   applyCoreConfigPatch,
   isCoreBusyOrStopping,
@@ -436,6 +436,15 @@ async function updateTrayMenu(popup = true): Promise<void> {
   const gen = ++trayMenuGeneration
   const currentTray = tray
   if (!currentTray || currentTray.isDestroyed()) return
+  if (popup) {
+    await syncSysProxyState(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('appConfigUpdated')
+      }
+      ipcMain.emit('updateFloatingWindow')
+    }).catch(() => {})
+    if (gen !== trayMenuGeneration || tray !== currentTray || currentTray.isDestroyed()) return
+  }
   const menu = await buildContextMenu()
   if (gen !== trayMenuGeneration || tray !== currentTray || currentTray.isDestroyed()) return
   if (process.platform === 'linux') {

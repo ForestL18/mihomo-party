@@ -519,3 +519,109 @@ test('disableSysProxySync works across platforms including darwin and returns su
     assert.equal(sysproxy.isSysProxyShutdownDisabled(), false)
   }
 })
+
+test('syncSysProxyState syncs OFF -> ON when OS manual proxy points to Party endpoint', async (t) => {
+  for (const serverStr of [
+    '127.0.0.1:1234',
+    'localhost:1234',
+    'http=127.0.0.1:1234;https=127.0.0.1:1234'
+  ]) {
+    const state = proxyFixture(t, 'win32')
+    globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1' } }
+    state.statusOutput = JSON.stringify({
+      proxy: { enable: true, servers: { http_server: serverStr } },
+      pac: { enable: false }
+    })
+    let notifyCount = 0
+    await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+    assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+    assert.equal(globalThis.serverAppConfig.sysProxy.mode, 'manual')
+    assert.equal(notifyCount, 1)
+    assert.deepEqual(state.calls, ['status', 'proxy'])
+    assert.ok(state.rawArgs[1].includes('--state-file'))
+    assert.ok(state.rawArgs[1].includes('--lock-file'))
+    delete globalThis.serverAppConfig
+  }
+})
+
+test('syncSysProxyState syncs OFF -> ON and switches mode to auto when OS PAC points to Party', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+  state.statusOutput = JSON.stringify({
+    proxy: { enable: false },
+    pac: { enable: true, url: 'http://127.0.0.1:10000/pac' }
+  })
+  let notifyCount = 0
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+  assert.equal(globalThis.serverAppConfig.sysProxy.mode, 'auto')
+  assert.equal(notifyCount, 1)
+  assert.deepEqual(state.calls, ['status', 'pac'])
+  assert.ok(server.pacPort > 0)
+})
+
+test('syncSysProxyState ignores unrelated third-party OS manual proxy or PAC URL', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+  let notifyCount = 0
+
+  state.statusOutput = JSON.stringify({
+    proxy: { enable: true, servers: { http_server: '127.0.0.1:8888' } },
+    pac: { enable: false }
+  })
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(notifyCount, 0)
+  assert.deepEqual(state.calls, ['status'])
+
+  state.calls.length = 0
+  state.statusOutput = JSON.stringify({
+    proxy: { enable: false },
+    pac: { enable: true, url: 'http://corp.example/wpad.dat' }
+  })
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(notifyCount, 0)
+  assert.deepEqual(state.calls, ['status'])
+})
+
+test('syncSysProxyState rolls back mode and keeps enable false if enableSysProxy fails during OFF -> ON sync', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+  state.exec = (args, done) => {
+    const command = args[0]
+    state.calls.push(command)
+    if (command === 'status') {
+      done(
+        null,
+        JSON.stringify({
+          proxy: { enable: false },
+          pac: { enable: true, url: 'http://127.0.0.1:10000/pac' }
+        }),
+        ''
+      )
+      return
+    }
+    if (command === 'pac') {
+      done(new Error('pac failed'))
+      return
+    }
+    done(null, '', '')
+  }
+
+  let notifyCount = 0
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
+  assert.equal(globalThis.serverAppConfig.sysProxy.mode, 'manual')
+  assert.equal(notifyCount, 0)
+  assert.equal(server.pacPort, 0)
+})
