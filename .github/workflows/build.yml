@@ -34,7 +34,6 @@ jobs:
           npm_config_target_arch: ${{ matrix.arch }}
         run: |
           pnpm install
-          pnpm add @mihomo-party/sysproxy-win32-${{ matrix.arch }}-msvc
           pnpm prepare --${{ matrix.arch }}
 
       - name: Build

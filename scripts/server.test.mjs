@@ -17,7 +17,16 @@ const mocks = {
     export const getAppConfig = async () => globalThis.serverAppConfig ?? ({sysProxy: {mode: 'auto', host: '127.0.0.1'}})
     export const patchAppConfig = async (patch) => {
       if (globalThis.serverPatchAppConfig) return await globalThis.serverPatchAppConfig(patch)
-      if (globalThis.serverAppConfig) Object.assign(globalThis.serverAppConfig, patch)
+      if (globalThis.serverAppConfig) {
+        if (patch.sysProxy) {
+          globalThis.serverAppConfig.sysProxy = {
+            ...globalThis.serverAppConfig.sysProxy,
+            ...patch.sysProxy
+          }
+        } else {
+          Object.assign(globalThis.serverAppConfig, patch)
+        }
+      }
     }
     export const getControledMihomoConfig = async () => ({'mixed-port': 1234})
   `,
@@ -25,22 +34,28 @@ const mocks = {
     export const resourcesFilesDir = () => ${JSON.stringify(dir)}, exePath = resourcesFilesDir
     export const mihomoWorkDir = resourcesFilesDir, subStoreDir = resourcesFilesDir
     export const substoreLogPath = () => ${JSON.stringify(log)}
+    export const sysProxyBinPath = () => ${JSON.stringify(join(dir, 'sysproxy'))}
+    export const sysProxyStatePath = () => ${JSON.stringify(join(dir, 'sysproxy-state.json'))}
+    export const sysProxyLockPath = () => ${JSON.stringify(join(dir, 'sysproxy.lock'))}
   `,
   '../../../resources/subStoreIcon.png?asset': "export default ''",
   electron: `
     export const nativeImage = { createFromPath: () => ({ toDataURL: () => '' }) }
     export const net = { isOnline: () => globalThis.proxyFixture.online }
   `,
-  '@mihomo-party/sysproxy': `
-    export const triggerManualProxy = () => {}
-    export const triggerAutoProxy = () => {
-      if (globalThis.proxyFixture?.failNative) throw new Error(globalThis.proxyFixture.failNative)
-    }
-  `,
   child_process: `
     export const execFileSync = (...args) => globalThis.proxyFixture?.execSync?.(...args)
-    export const execFile = (_file, args, done) => globalThis.proxyFixture.exec(args, done)
-    export const spawn = (...args) => globalThis.proxyFixture?.spawn?.(...args)
+    export const execFile = (_file, args, optionsOrCb, maybeCb) => {
+      const done = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb
+      return globalThis.proxyFixture.exec(args, done)
+    }
+    execFile[Symbol.for('nodejs.util.promisify.custom')] = (_file, args) =>
+      new Promise((resolve, reject) => {
+        globalThis.proxyFixture.exec(args, (err, stdout = '', stderr = '') => {
+          if (err) reject(err)
+          else resolve({ stdout, stderr })
+        })
+      })
   `,
   '@electron-toolkit/utils': 'export const is = {}',
   express: 'export default {}',
@@ -67,7 +82,8 @@ const hooks = registerHooks({
   }
 })
 const server = await import('../src/main/resolve/server.ts')
-const { triggerSysProxy } = await import('../src/main/sys/sysproxy.ts')
+const sysproxy = await import('../src/main/sys/sysproxy.ts')
+const { triggerSysProxy } = sysproxy
 hooks.deregister()
 after(async () => {
   await server.stopPacServer()
@@ -103,23 +119,36 @@ test('PAC starts on a free port and serializes a pending start with stop', async
   assert.equal(server.pacPort, 0)
 })
 
-function proxyFixture(t) {
+function proxyFixture(t, platformValue = 'win32') {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
-  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  Object.defineProperty(process, 'platform', { value: platformValue, configurable: true })
   t.after(async () => {
     Object.defineProperty(process, 'platform', platform)
     delete globalThis.proxyFixture
+    sysproxy.pauseSysProxyRetry(false)
+    sysproxy.resetSysProxyShutdownDisabled()
     await server.stopPacServer()
   })
-  const state = { online: true, calls: [] }
+  const state = { online: true, calls: [], rawArgs: [], statusOutput: null }
   state.exec = (args, done) => {
     const command = args[0]
     const urlIdx = args.indexOf('--url')
     const value = urlIdx >= 0 ? args[urlIdx + 1] : args[1]
     const finish = () => {
       state.calls.push(command)
-      state.url = command === 'pac' ? value : undefined
-      done(null, '')
+      state.rawArgs.push([...args])
+      if (command === 'pac') state.url = value
+      else if (command === 'disable') state.url = undefined
+      if (command === 'status') {
+        done(
+          null,
+          state.statusOutput ??
+            JSON.stringify({ proxy: { enable: false }, pac: { enable: false } }),
+          ''
+        )
+        return
+      }
+      done(null, '', '')
     }
     if (state.delay === command) {
       state.delay = undefined
@@ -130,22 +159,20 @@ function proxyFixture(t) {
   return state
 }
 
-for (const step of ['disable', 'pac']) {
-  test('a later disable wins even when sysproxy delays ' + step, async (t) => {
-    const state = proxyFixture(t)
-    state.entered = Promise.withResolvers()
-    state.delay = step
-    const enabling = triggerSysProxy(true)
-    const finish = await state.entered.promise
-    const disabling = triggerSysProxy(false)
-    await new Promise((resolve) => setImmediate(resolve))
-    finish()
-    await Promise.all([enabling, disabling])
-    assert.deepEqual(state.calls, ['disable', 'pac', 'disable'])
-    assert.equal(state.url, undefined)
-    assert.equal(server.pacPort, 0)
-  })
-}
+test('a later disable wins even when sysproxy delays pac', async (t) => {
+  const state = proxyFixture(t)
+  state.entered = Promise.withResolvers()
+  state.delay = 'pac'
+  const enabling = triggerSysProxy(true)
+  const finish = await state.entered.promise
+  const disabling = triggerSysProxy(false)
+  await new Promise((resolve) => setImmediate(resolve))
+  finish()
+  await Promise.all([enabling, disabling])
+  assert.deepEqual(state.calls, ['pac', 'disable'])
+  assert.equal(state.url, undefined)
+  assert.equal(server.pacPort, 0)
+})
 
 test('an offline retry cannot undo a newer disable', async (t) => {
   const state = proxyFixture(t)
@@ -202,7 +229,6 @@ test('Sub-Store logs go to the file only, including worker stderr', async (t) =>
 })
 
 test('setSysProxyEnabled and toggleSysProxy serialize OS changes with appConfig.sysProxy.enable', async (t) => {
-  const sysproxy = await import('../src/main/sys/sysproxy.ts')
   const state = proxyFixture(t)
   globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'auto', host: '127.0.0.1' } }
   t.after(() => {
@@ -235,12 +261,10 @@ test('setSysProxyEnabled and toggleSysProxy serialize OS changes with appConfig.
 })
 
 test('pauseSysProxyRetry cancels pending offline retries during shutdown', async (t) => {
-  const sysproxy = await import('../src/main/sys/sysproxy.ts')
   const state = proxyFixture(t)
   t.mock.timers.enable({ apis: ['setTimeout'] })
   globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '192.168.1.10' } }
   t.after(() => {
-    sysproxy.pauseSysProxyRetry(false)
     delete globalThis.serverAppConfig
   })
 
@@ -254,15 +278,14 @@ test('pauseSysProxyRetry cancels pending offline retries during shutdown', async
   assert.equal(server.pacPort, 0)
 })
 
-test('startPacServer stops PAC cleanly when OS sysproxy enable fails', async (t) => {
+test('startPacServer stops PAC cleanly when sysproxy CLI fails', async (t) => {
   const state = proxyFixture(t)
-  state.failNative = 'native auto proxy failed'
   state.exec = ([command], done) => {
     state.calls.push(command)
-    if (command === 'pac') return done(new Error('sysproxy.exe failed'))
-    done(null, '')
+    if (command === 'pac') return done(new Error('sysproxy failed'))
+    done(null, '', '')
   }
-  await assert.rejects(triggerSysProxy(true), /native auto proxy failed/)
+  await assert.rejects(triggerSysProxy(true), /sysproxy failed/)
   assert.equal(server.pacPort, 0)
 })
 
@@ -280,21 +303,11 @@ test('Sub-Store ports reset to 0 on stop and ensureFrontendPort returns 0 when d
 })
 
 test('refreshSysProxyIfEnabled does not re-enable proxy after concurrent disable', async (t) => {
-  const sysproxy = await import('../src/main/sys/sysproxy.ts')
   const state = proxyFixture(t)
   globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '127.0.0.1' } }
   t.after(() => {
     delete globalThis.serverAppConfig
-    delete globalThis.serverPatchAppConfig
   })
-  globalThis.serverPatchAppConfig = async (patch) => {
-    if (patch.sysProxy) {
-      globalThis.serverAppConfig.sysProxy = {
-        ...globalThis.serverAppConfig.sysProxy,
-        ...patch.sysProxy
-      }
-    }
-  }
 
   state.entered = Promise.withResolvers()
   state.delay = 'disable'
@@ -311,7 +324,7 @@ test('refreshSysProxyIfEnabled does not re-enable proxy after concurrent disable
   await sysproxy.setSysProxyEnabled(true)
   state.calls.length = 0
   await sysproxy.refreshSysProxyIfEnabled()
-  assert.deepEqual(state.calls, ['disable', 'pac'])
+  assert.deepEqual(state.calls, ['pac'])
   assert.ok(server.pacPort > 0)
   await sysproxy.setSysProxyEnabled(false)
 })
@@ -338,27 +351,15 @@ test('stopPacServer closes open HTTP keep-alive connections without stalling', a
 })
 
 test('offline 5s retry timer does not re-enable proxy if appConfig.sysProxy.enable flipped false', async (t) => {
-  const sysproxy = await import('../src/main/sys/sysproxy.ts')
   const state = proxyFixture(t)
   t.mock.timers.enable({ apis: ['setTimeout'] })
   globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '192.168.1.10' } }
   t.after(() => {
-    sysproxy.pauseSysProxyRetry(false)
     delete globalThis.serverAppConfig
-    delete globalThis.serverPatchAppConfig
   })
-  globalThis.serverPatchAppConfig = async (patch) => {
-    if (patch.sysProxy) {
-      globalThis.serverAppConfig.sysProxy = {
-        ...globalThis.serverAppConfig.sysProxy,
-        ...patch.sysProxy
-      }
-    }
-  }
 
   state.online = false
   await triggerSysProxy(true)
-  // Simulate persisted state turning false before the 5s retry timer fires (without clearing timer directly).
   globalThis.serverAppConfig.sysProxy.enable = false
   state.online = true
   t.mock.timers.tick(6000)
@@ -368,82 +369,153 @@ test('offline 5s retry timer does not re-enable proxy if appConfig.sysProxy.enab
   assert.equal(server.pacPort, 0)
 })
 
-test('setSysProxyEnabled(true) resets appConfig.sysProxy.enable to false when enable fails after disabling previous proxy', async (t) => {
-  const sysproxy = await import('../src/main/sys/sysproxy.ts')
+test('setSysProxyEnabled(true) resets appConfig.sysProxy.enable to false when enable fails', async (t) => {
   const state = proxyFixture(t)
-  state.failNative = 'native auto proxy failed'
   state.exec = ([command], done) => {
     state.calls.push(command)
-    if (command === 'pac') return done(new Error('sysproxy.exe failed'))
-    done(null, '')
+    if (command === 'pac') return done(new Error('sysproxy failed'))
+    done(null, '', '')
   }
   globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'auto', host: '127.0.0.1' } }
   t.after(() => {
     delete globalThis.serverAppConfig
-    delete globalThis.serverPatchAppConfig
   })
-  globalThis.serverPatchAppConfig = async (patch) => {
-    if (patch.sysProxy) {
-      globalThis.serverAppConfig.sysProxy = {
-        ...globalThis.serverAppConfig.sysProxy,
-        ...patch.sysProxy
-      }
-    }
-  }
 
-  await assert.rejects(sysproxy.setSysProxyEnabled(true), /native auto proxy failed/)
+  await assert.rejects(sysproxy.setSysProxyEnabled(true), /sysproxy failed/)
   assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
   assert.equal(server.pacPort, 0)
 })
 
-test('Windows loopback system proxy applies immediately even when net.isOnline() is false', async (t) => {
-  const state = proxyFixture(t)
-  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
-  t.after(() => {
+test('loopback system proxy applies immediately on all platforms even when net.isOnline() is false', async (t) => {
+  for (const plat of ['win32', 'darwin', 'linux']) {
+    const state = proxyFixture(t, plat)
+    globalThis.serverAppConfig = {
+      sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1', bypass: ['localhost', '10.*'] }
+    }
+    state.online = false
+    await triggerSysProxy(true)
+    assert.deepEqual(state.calls, ['proxy'])
+    const args = state.rawArgs[0]
+    const bypassIdx = args.indexOf('--bypass')
+    assert.ok(bypassIdx >= 0)
+    assert.equal(args[bypassIdx + 1], plat === 'win32' ? 'localhost;10.*' : 'localhost,10.*')
+    assert.ok(args.includes('--state-file'))
+    assert.ok(args.includes('--lock-file'))
     delete globalThis.serverAppConfig
-  })
-  state.online = false
-  await triggerSysProxy(true)
-  assert.deepEqual(state.calls, ['disable', 'proxy'])
+  }
 })
 
-test('syncWinSysProxyState syncs appConfig.sysProxy.enable to false when Windows proxy is externally disabled', async (t) => {
-  const sysproxy = await import('../src/main/sys/sysproxy.ts')
-  const state = proxyFixture(t)
-  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
-  let notifyCount = 0
+test('explicit empty bypass array passes --bypass "" so OS bypass can be cleared', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = {
+    sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1', bypass: [] }
+  }
   t.after(() => {
-    sysproxy.pauseSysProxyRetry(false)
     delete globalThis.serverAppConfig
-    delete globalThis.serverPatchAppConfig
   })
-  globalThis.serverPatchAppConfig = async (patch) => {
-    if (patch.sysProxy) {
-      globalThis.serverAppConfig.sysProxy = {
-        ...globalThis.serverAppConfig.sysProxy,
-        ...patch.sysProxy
-      }
-    }
-  }
+  await triggerSysProxy(true)
+  const args = state.rawArgs[0]
+  const bypassIdx = args.indexOf('--bypass')
+  assert.ok(bypassIdx >= 0)
+  assert.equal(args[bypassIdx + 1], '')
+})
 
-  let regProxyEnable = '0x1'
-  state.execSync = (cmd, args) => {
-    if (cmd === 'reg' && args[0] === 'query') {
-      return `\r\n    ProxyEnable    REG_DWORD    ${regProxyEnable}\r\n`
-    }
-    return ''
-  }
+test('claimSysProxySession and syncSysProxyAutoRun invoke sysproxy CLI with state and lock files', async (t) => {
+  const state = proxyFixture(t, 'linux')
+  await sysproxy.claimSysProxySession(true)
+  await sysproxy.syncSysProxyAutoRun(false)
+  assert.deepEqual(state.calls, ['claim', 'set-autorun'])
+  assert.ok(state.rawArgs[0].includes('--autorun'))
+  assert.equal(state.rawArgs[0][state.rawArgs[0].indexOf('--autorun') + 1], 'true')
+  assert.ok(state.rawArgs[1].includes('--enabled'))
+  assert.equal(state.rawArgs[1][state.rawArgs[1].indexOf('--enabled') + 1], 'false')
+  assert.ok(state.rawArgs[1].includes('--guard-wait'))
+})
 
-  await sysproxy.syncWinSysProxyState(() => {
-    notifyCount++
+test('syncSysProxyState syncs appConfig off when OS proxy is externally disabled, respects throttle and offline retry', async (t) => {
+  const state = proxyFixture(t, 'darwin')
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
   })
+
+  let notifyCount = 0
+  // Active proxy -> no-op
+  state.statusOutput = JSON.stringify({ proxy: { enable: true }, pac: { enable: false } })
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
   assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
   assert.equal(notifyCount, 0)
 
-  regProxyEnable = '0x0'
-  await sysproxy.syncWinSysProxyState(() => {
-    notifyCount++
-  })
+  // Active PAC -> no-op
+  state.statusOutput = JSON.stringify({ proxy: { enable: false }, pac: { enable: true } })
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+  assert.equal(notifyCount, 0)
+
+  // Throttled call without force right after previous call is skipped
+  state.statusOutput = JSON.stringify({ proxy: { enable: false }, pac: { enable: false } })
+  await sysproxy.syncSysProxyState(() => notifyCount++)
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+  assert.equal(notifyCount, 0)
+
+  // Forced call sees both proxy and pac disabled -> runs disable + flips config false + notifies
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
   assert.equal(globalThis.serverAppConfig.sysProxy.enable, false)
   assert.equal(notifyCount, 1)
+  assert.ok(state.calls.includes('disable'))
+})
+
+test('syncSysProxyState does not flip enable false while offline 5s retry timer is pending', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '192.168.1.50' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+
+  state.online = false
+  await triggerSysProxy(true)
+  state.statusOutput = JSON.stringify({ proxy: { enable: false }, pac: { enable: false } })
+  let notifyCount = 0
+  await sysproxy.syncSysProxyState(() => notifyCount++, { force: true })
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+  assert.equal(notifyCount, 0)
+  sysproxy.pauseSysProxyRetry(true)
+})
+
+test('saveAndEnableSysProxy atomically updates config and enables OS proxy', async (t) => {
+  const state = proxyFixture(t, 'linux')
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1' } }
+  t.after(() => {
+    delete globalThis.serverAppConfig
+  })
+
+  const res = await sysproxy.saveAndEnableSysProxy({ mode: 'auto', host: '127.0.0.1' })
+  assert.equal(res, true)
+  assert.equal(globalThis.serverAppConfig.sysProxy.mode, 'auto')
+  assert.equal(globalThis.serverAppConfig.sysProxy.enable, true)
+  assert.deepEqual(state.calls, ['pac'])
+})
+
+test('disableSysProxySync works across platforms including darwin and returns success boolean', async (t) => {
+  for (const plat of ['win32', 'darwin', 'linux']) {
+    const state = proxyFixture(t, plat)
+    const syncCalls = []
+    state.execSync = (_bin, args) => {
+      syncCalls.push(args)
+      return ''
+    }
+    assert.equal(sysproxy.disableSysProxySync(), true)
+    assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+    assert.equal(syncCalls.length, 1)
+    assert.equal(syncCalls[0][0], 'disable')
+
+    // Failing execSync returns false and does not mark disabled.
+    sysproxy.resetSysProxyShutdownDisabled()
+    state.execSync = () => {
+      throw new Error('cli failed')
+    }
+    assert.equal(sysproxy.disableSysProxySync(), false)
+    assert.equal(sysproxy.isSysProxyShutdownDisabled(), false)
+  }
 })

@@ -1,57 +1,17 @@
-import { triggerAutoProxy, triggerManualProxy } from '@mihomo-party/sysproxy'
 import { getAppConfig, getControledMihomoConfig, patchAppConfig } from '../config'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { promisify } from 'util'
-import { ChildProcess, execFile, execFileSync, spawn } from 'child_process'
-import path from 'path'
-import { resourcesFilesDir } from '../utils/dirs'
+import { execFile, execFileSync } from 'child_process'
+import { sysProxyBinPath, sysProxyLockPath, sysProxyStatePath } from '../utils/dirs'
 import { net } from 'electron'
-import axios from 'axios'
 
-let defaultBypass: string[]
-let triggerSysProxyTimer: NodeJS.Timeout | null = null
-let watchSyncTimer: NodeJS.Timeout | null = null
-let sysProxyHolder: ChildProcess | null = null
-let sysProxyRetryPaused = false
-let proxyPending = Promise.resolve()
-const helperSocketPath = '/tmp/mihomo-party-helper.sock'
-const RUN_ONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
-const RUN_ONCE_NAME = 'MihomoPartyResetSysProxy'
-const INTERNET_SETTINGS_KEY =
-  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
-const OWNER_MUTEX_NAME = 'Local\\MihomoPartySysProxyOwner'
-const OP_MUTEX_NAME = 'Local\\MihomoPartySysProxyOp'
+const execFilePromise = promisify(execFile)
+const GUARD_WAIT = '30s'
+const SYNC_THROTTLE_MS = 2000
 
-function setRunOnceResetGuard(): void {
-  if (process.platform !== 'win32') return
-  try {
-    const sysproxyExe = path.join(resourcesFilesDir(), 'sysproxy.exe')
-    const cmd = `conhost.exe --headless "${sysproxyExe}" boot-guard --owner-mutex "${OWNER_MUTEX_NAME}" --op-mutex "${OP_MUTEX_NAME}" --autorun auto --autorun-task mihomo-party --wait-party 15s`
-    execFileSync(
-      'reg',
-      ['add', RUN_ONCE_KEY, '/v', RUN_ONCE_NAME, '/t', 'REG_SZ', '/d', cmd, '/f'],
-      { windowsHide: true }
-    )
-  } catch {
-    // ignore
-  }
-}
-
-function clearRunOnceResetGuard(): void {
-  if (process.platform !== 'win32') return
-  try {
-    execFileSync('reg', ['delete', RUN_ONCE_KEY, '/v', RUN_ONCE_NAME, '/f'], {
-      windowsHide: true
-    })
-  } catch {
-    // ignore
-  }
-}
-
-if (process.platform === 'linux')
-  defaultBypass = ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1']
-if (process.platform === 'darwin')
-  defaultBypass = [
+const DEFAULT_BYPASS_BY_PLATFORM: Record<string, string[]> = {
+  linux: ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1'],
+  darwin: [
     '127.0.0.1',
     '192.168.0.0/16',
     '10.0.0.0/8',
@@ -60,9 +20,8 @@ if (process.platform === 'darwin')
     '*.local',
     '*.crashlytics.com',
     '<local>'
-  ]
-if (process.platform === 'win32')
-  defaultBypass = [
+  ],
+  win32: [
     'localhost',
     '127.*',
     '192.168.*',
@@ -85,6 +44,41 @@ if (process.platform === 'win32')
     '172.31.*',
     '<local>'
   ]
+}
+
+export interface SysProxyStatus {
+  proxy?: {
+    enable?: boolean
+    same_for_all?: boolean
+    servers?: Record<string, string>
+    bypass?: string
+  }
+  pac?: {
+    enable?: boolean
+    url?: string
+  }
+}
+
+let triggerSysProxyTimer: NodeJS.Timeout | null = null
+let sysProxyRetryPaused = false
+let sysProxyShutdownDisabled = false
+let lastSyncTime = 0
+let proxyPending = Promise.resolve()
+
+function getDefaultBypass(): string[] {
+  return DEFAULT_BYPASS_BY_PLATFORM[process.platform] ?? DEFAULT_BYPASS_BY_PLATFORM.linux
+}
+
+function guardArgs(): string[] {
+  return [
+    '--state-file',
+    sysProxyStatePath(),
+    '--lock-file',
+    sysProxyLockPath(),
+    '--guard-wait',
+    GUARD_WAIT
+  ]
+}
 
 function queueSysProxy<T>(action: () => Promise<T>): Promise<T> {
   const change = proxyPending.then(action)
@@ -97,128 +91,82 @@ function queueSysProxy<T>(action: () => Promise<T>): Promise<T> {
 
 function isLocalLoopbackHost(host?: string): boolean {
   const normalized = (host || '').trim().toLowerCase()
-  return !normalized || normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
+  return (
+    !normalized || normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
+  )
 }
 
-export function queryWinSysProxyActive(mode: SysProxyMode = 'manual'): boolean | null {
-  if (process.platform !== 'win32') return null
-  try {
-    const valueName = mode === 'auto' ? 'AutoConfigURL' : 'ProxyEnable'
-    const stdout = execFileSync('reg', ['query', INTERNET_SETTINGS_KEY, '/v', valueName], {
-      encoding: 'utf8',
-      windowsHide: true
-    })
-    if (typeof stdout !== 'string') return null
-    if (mode === 'auto') {
-      return /AutoConfigURL\s+REG_(?:EXPAND_)?SZ\s+\S+/i.test(stdout)
-    }
-    const match = stdout.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i)
-    return match ? parseInt(match[1], 16) !== 0 : false
-  } catch (error) {
-    const status = (error as { status?: number })?.status
-    if (status === 1) return false
-    return null
-  }
+export function isSysProxyShutdownDisabled(): boolean {
+  return sysProxyShutdownDisabled
 }
 
-export function startWinSysProxyHolder(onStateChanged?: () => void): Promise<void> {
-  if (process.platform !== 'win32' || sysProxyRetryPaused) {
-    return Promise.resolve()
-  }
-  if (sysProxyHolder && !sysProxyHolder.killed && sysProxyHolder.exitCode === null) {
-    return Promise.resolve()
-  }
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(readyTimer)
-      resolve()
+export function resetSysProxyShutdownDisabled(): void {
+  sysProxyShutdownDisabled = false
+}
+
+export function claimSysProxySession(autorun?: boolean): Promise<void> {
+  return queueSysProxy(async () => {
+    const args = ['claim', '--state-file', sysProxyStatePath(), '--lock-file', sysProxyLockPath()]
+    if (typeof autorun === 'boolean') {
+      args.push('--autorun', autorun ? 'true' : 'false')
     }
-    const readyTimer = setTimeout(finish, 3000)
-
-    let child: ChildProcess
-    try {
-      child = spawn(
-        path.join(resourcesFilesDir(), 'sysproxy.exe'),
-        [
-          'hold',
-          '--owner-mutex',
-          OWNER_MUTEX_NAME,
-          '--parent-pid',
-          String(process.pid),
-          '--watch'
-        ],
-        {
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore']
-        }
-      )
-    } catch {
-      finish()
-      return
-    }
-    sysProxyHolder = child
-
-    let buffer = ''
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      buffer += chunk.toString()
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() ?? ''
-      for (const raw of lines) {
-        const line = raw.trim()
-        if (line === 'ready') {
-          finish()
-        } else if (line === 'update' && !sysProxyRetryPaused) {
-          if (watchSyncTimer) clearTimeout(watchSyncTimer)
-          watchSyncTimer = setTimeout(() => {
-            watchSyncTimer = null
-            void syncWinSysProxyState(onStateChanged).catch(() => {})
-          }, 300)
-        }
-      }
-    })
-
-    child.once('error', () => {
-      if (sysProxyHolder === child) sysProxyHolder = null
-      finish()
-    })
-    child.once('exit', () => {
-      if (sysProxyHolder === child) sysProxyHolder = null
-      finish()
+    await execFilePromise(sysProxyBinPath(), args, {
+      windowsHide: true,
+      timeout: 10_000
     })
   })
 }
 
-export function stopWinSysProxyHolder(): void {
-  if (watchSyncTimer) {
-    clearTimeout(watchSyncTimer)
-    watchSyncTimer = null
-  }
-  const child = sysProxyHolder
-  sysProxyHolder = null
-  if (child && !child.killed && child.exitCode === null) {
-    try {
-      child.kill()
-    } catch {
-      // ignore
-    }
+export function syncSysProxyAutoRun(enabled: boolean): Promise<void> {
+  return queueSysProxy(async () => {
+    await execFilePromise(
+      sysProxyBinPath(),
+      ['set-autorun', '--enabled', enabled ? 'true' : 'false', ...guardArgs()],
+      {
+        windowsHide: true,
+        timeout: 10_000
+      }
+    )
+  })
+}
+
+export async function querySysProxyStatus(): Promise<SysProxyStatus | null> {
+  try {
+    const { stdout } = await execFilePromise(sysProxyBinPath(), ['status'], {
+      windowsHide: true,
+      timeout: 5000
+    })
+    if (!stdout || typeof stdout !== 'string') return null
+    return JSON.parse(stdout) as SysProxyStatus
+  } catch {
+    return null
   }
 }
 
-export function syncWinSysProxyState(onStateChanged?: () => void): Promise<void> {
-  if (process.platform !== 'win32' || sysProxyRetryPaused) {
+export function syncSysProxyState(
+  onStateChanged?: () => void,
+  options?: { force?: boolean }
+): Promise<void> {
+  if (sysProxyRetryPaused || triggerSysProxyTimer !== null) {
     return Promise.resolve()
   }
+  const now = Date.now()
+  if (!options?.force && now - lastSyncTime < SYNC_THROTTLE_MS) {
+    return Promise.resolve()
+  }
+  lastSyncTime = now
   return queueSysProxy(async () => {
-    if (sysProxyRetryPaused) return
+    if (sysProxyRetryPaused || triggerSysProxyTimer !== null) return
     const { sysProxy } = await getAppConfig()
     if (!sysProxy?.enable) return
-    const active = queryWinSysProxyActive(sysProxy.mode || 'manual')
-    if (active !== false) return
+    const status = await querySysProxyStatus()
+    if (!status) return
+    if (status.proxy?.enable || status.pac?.enable) return
     await stopPacServer().catch(() => {})
-    clearRunOnceResetGuard()
+    await execFilePromise(sysProxyBinPath(), ['disable', ...guardArgs()], {
+      windowsHide: true,
+      timeout: 10_000
+    }).catch(() => {})
     await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
     onStateChanged?.()
   })
@@ -226,20 +174,14 @@ export function syncWinSysProxyState(onStateChanged?: () => void): Promise<void>
 
 export function pauseSysProxyRetry(paused: boolean): void {
   sysProxyRetryPaused = paused
-  if (paused) {
-    if (triggerSysProxyTimer) {
-      clearTimeout(triggerSysProxyTimer)
-      triggerSysProxyTimer = null
-    }
-    if (watchSyncTimer) {
-      clearTimeout(watchSyncTimer)
-      watchSyncTimer = null
-    }
+  if (paused && triggerSysProxyTimer) {
+    clearTimeout(triggerSysProxyTimer)
+    triggerSysProxyTimer = null
   }
 }
 
 // Keep the listener and the OS setting in the same queue. In particular, a
-// slow sysproxy.exe must finish before a later disable closes its PAC port.
+// slow sysproxy CLI must finish before a later disable closes its PAC port.
 export function triggerSysProxy(enable: boolean): Promise<void> {
   return queueSysProxy(() => applySysProxy(enable))
 }
@@ -258,6 +200,25 @@ export function setSysProxyEnabled(enable: boolean): Promise<boolean> {
     }
     await patchAppConfig({ sysProxy: { enable } })
     return enable
+  })
+}
+
+// Atomically persist sysProxy settings (host/mode/bypass/pacScript) and enable
+// the OS system proxy inside the same queue, preventing mode-switch sync races.
+export function saveAndEnableSysProxy(patch: Partial<ISysProxyConfig>): Promise<boolean> {
+  return queueSysProxy(async () => {
+    const { sysProxy: current } = await getAppConfig()
+    const { enable: _ignored, ...rest } = patch
+    void _ignored
+    await patchAppConfig({ sysProxy: { ...current, ...rest, enable: current?.enable ?? false } })
+    try {
+      await applySysProxy(true)
+    } catch (error) {
+      await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
+      throw error
+    }
+    await patchAppConfig({ sysProxy: { enable: true } })
+    return true
   })
 }
 
@@ -296,10 +257,10 @@ async function applySysProxy(enable: boolean): Promise<void> {
     await disableSysProxy()
     return
   }
+  sysProxyShutdownDisabled = false
   const { sysProxy } = await getAppConfig()
-  const canApplyOffline = process.platform === 'win32' && isLocalLoopbackHost(sysProxy?.host)
+  const canApplyOffline = isLocalLoopbackHost(sysProxy?.host)
   if (net.isOnline() || canApplyOffline) {
-    await disableSysProxy()
     await enableSysProxy()
   } else if (!sysProxyRetryPaused) {
     triggerSysProxyTimer = setTimeout(() => {
@@ -312,71 +273,45 @@ async function applySysProxy(enable: boolean): Promise<void> {
 
 async function enableSysProxy(): Promise<void> {
   const { sysProxy } = await getAppConfig()
-  const { mode, host, bypass = defaultBypass } = sysProxy
+  const { mode, host, bypass = getDefaultBypass() } = sysProxy
   await startPacServer(sysProxy)
   try {
     const { 'mixed-port': port = 7890 } = await getControledMihomoConfig()
-    const execFilePromise = promisify(execFile)
     switch (mode || 'manual') {
       case 'auto': {
         if (!pacPort) throw new Error('PAC server is not listening')
-        if (process.platform === 'win32') {
-          try {
-            await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
-              'pac',
-              '--url',
-              `http://${host || '127.0.0.1'}:${pacPort}/pac`,
-              '--op-mutex',
-              OP_MUTEX_NAME
-            ])
-          } catch {
-            triggerAutoProxy(true, `http://${host || '127.0.0.1'}:${pacPort}/pac`)
+        await execFilePromise(
+          sysProxyBinPath(),
+          ['pac', '--url', `http://${host || '127.0.0.1'}:${pacPort}/pac`, ...guardArgs()],
+          {
+            windowsHide: true,
+            timeout: 10_000
           }
-        } else if (process.platform === 'darwin') {
-          await axios.post(
-            'http://localhost/pac',
-            { url: `http://${host || '127.0.0.1'}:${pacPort}/pac` },
-            {
-              socketPath: helperSocketPath
-            }
-          )
-        } else {
-          triggerAutoProxy(true, `http://${host || '127.0.0.1'}:${pacPort}/pac`)
-        }
-
+        )
         break
       }
 
       case 'manual': {
-        if (process.platform === 'win32') {
-          try {
-            await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
-              'proxy',
-              '--server',
-              `${host || '127.0.0.1'}:${port}`,
-              '--bypass',
-              bypass.join(';'),
-              '--op-mutex',
-              OP_MUTEX_NAME
-            ])
-          } catch {
-            triggerManualProxy(true, host || '127.0.0.1', port, bypass.join(','))
+        const sep = process.platform === 'win32' ? ';' : ','
+        const bypassStr = (bypass ?? []).join(sep)
+        await execFilePromise(
+          sysProxyBinPath(),
+          [
+            'proxy',
+            '--server',
+            `${host || '127.0.0.1'}:${port}`,
+            '--bypass',
+            bypassStr,
+            ...guardArgs()
+          ],
+          {
+            windowsHide: true,
+            timeout: 10_000
           }
-        } else if (process.platform === 'darwin') {
-          await axios.post(
-            'http://localhost/global',
-            { host: host || '127.0.0.1', port: port.toString(), bypass: bypass.join(',') },
-            {
-              socketPath: helperSocketPath
-            }
-          )
-        } else {
-          triggerManualProxy(true, host || '127.0.0.1', port, bypass.join(','))
-        }
+        )
         break
       }
     }
-    setRunOnceResetGuard()
   } catch (error) {
     await stopPacServer().catch(() => {})
     throw error
@@ -385,36 +320,21 @@ async function enableSysProxy(): Promise<void> {
 
 async function disableSysProxy(): Promise<void> {
   await stopPacServer()
-  const execFilePromise = promisify(execFile)
-  if (process.platform === 'win32') {
-    try {
-      await execFilePromise(path.join(resourcesFilesDir(), 'sysproxy.exe'), [
-        'disable',
-        '--op-mutex',
-        OP_MUTEX_NAME
-      ])
-    } catch {
-      triggerAutoProxy(false, '')
-      triggerManualProxy(false, '', 0, '')
-    }
-  } else if (process.platform === 'darwin') {
-    await axios.get('http://localhost/off', {
-      socketPath: helperSocketPath
-    })
-  } else {
-    triggerAutoProxy(false, '')
-    triggerManualProxy(false, '', 0, '')
-  }
-  clearRunOnceResetGuard()
+  await execFilePromise(sysProxyBinPath(), ['disable', ...guardArgs()], {
+    windowsHide: true,
+    timeout: 10_000
+  })
 }
 
-export function disableSysProxySync(): void {
-  if (process.platform === 'darwin') return
+export function disableSysProxySync(): boolean {
   try {
-    triggerAutoProxy(false, '')
-    triggerManualProxy(false, '', 0, '')
+    execFileSync(sysProxyBinPath(), ['disable', ...guardArgs()], {
+      windowsHide: true,
+      timeout: 4000
+    })
+    sysProxyShutdownDisabled = true
+    return true
   } catch {
-    // ignore
+    return false
   }
-  clearRunOnceResetGuard()
 }

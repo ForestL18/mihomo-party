@@ -223,12 +223,12 @@ export async function startMonitor(): Promise<void> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('startMonitor'))
 }
 
-export async function triggerSysProxy(enable: boolean): Promise<void> {
-  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('triggerSysProxy', enable))
-}
-
 export async function setSysProxyEnabled(enable: boolean): Promise<boolean> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('setSysProxyEnabled', enable))
+}
+
+export async function saveAndEnableSysProxy(patch: Partial<ISysProxyConfig>): Promise<boolean> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('saveAndEnableSysProxy', patch))
 }
 
 export async function refreshSysProxyIfEnabled(): Promise<void> {

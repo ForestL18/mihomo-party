@@ -63,7 +63,11 @@ import {
   restartCore,
   upgradeCore
 } from '../core/manager'
-import { refreshSysProxyIfEnabled, setSysProxyEnabled, triggerSysProxy } from '../sys/sysproxy'
+import {
+  refreshSysProxyIfEnabled,
+  saveAndEnableSysProxy,
+  setSysProxyEnabled
+} from '../sys/sysproxy'
 import { checkUpdate, downloadAndInstallUpdate } from '../resolve/autoUpdater'
 import {
   getFilePath,
@@ -200,8 +204,10 @@ export function registerIpcMainHandlers(): void {
     ipcErrorWrapper(() => restartCore())
   )
   ipcMain.handle('startMonitor', (_e, detached) => ipcErrorWrapper(startMonitor)(detached))
-  ipcMain.handle('triggerSysProxy', (_e, enable) => ipcErrorWrapper(triggerSysProxy)(enable))
   ipcMain.handle('setSysProxyEnabled', (_e, enable) => ipcErrorWrapper(setSysProxyEnabled)(enable))
+  ipcMain.handle('saveAndEnableSysProxy', (_e, patch) =>
+    ipcErrorWrapper(saveAndEnableSysProxy)(patch)
+  )
   ipcMain.handle('refreshSysProxyIfEnabled', () => ipcErrorWrapper(refreshSysProxyIfEnabled)())
   ipcMain.handle('manualGrantCorePermition', () => ipcErrorWrapper(manualGrantCorePermition)())
   ipcMain.handle('getFilePath', (_e, ext) => getFilePath(ext))

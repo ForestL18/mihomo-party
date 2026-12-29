@@ -268,17 +268,26 @@ const resolveEnableLoopback = () =>
     file: 'enableLoopback.exe',
     downloadURL: `https://github.com/Kuingsmile/uwp-tool/releases/download/latest/enableLoopback.exe`
   })
-const SYSPROXY_VERSION = 'v0.0.1'
+const SYSPROXY_VERSION = 'v0.0.2'
 const SYSPROXY_MAP = {
   'win32-x64': 'sysproxy-windows-amd64-v3.exe',
   'win32-ia32': 'sysproxy-windows-386.exe',
-  'win32-arm64': 'sysproxy-windows-arm64.exe'
+  'win32-arm64': 'sysproxy-windows-arm64.exe',
+  'darwin-x64': 'sysproxy-darwin-amd64-v3',
+  'darwin-arm64': 'sysproxy-darwin-arm64',
+  'linux-x64': 'sysproxy-linux-amd64-v3',
+  'linux-arm64': 'sysproxy-linux-arm64'
 }
-const resolveSysproxy = () =>
-  resolveResource({
-    file: 'sysproxy.exe',
+const resolveSysproxy = async () => {
+  const file = platform === 'win32' ? 'sysproxy.exe' : 'sysproxy'
+  await resolveResource({
+    file,
     downloadURL: `https://github.com/ForestL18/sysproxy-go/releases/download/${SYSPROXY_VERSION}/${SYSPROXY_MAP[`${platform}-${arch}`]}`
   })
+  if (platform !== 'win32') {
+    fs.chmodSync(path.join(cwd, 'extra', 'files', file), 0o755)
+  }
+}
 const resolveMihomoHelper = () =>
   resolveResource({
     file: 'mihomo-helper.exe',
@@ -321,11 +330,6 @@ const resolveSubstore = () =>
     file: 'sub-store.bundle.js',
     downloadURL:
       'https://github.com/sub-store-org/Sub-Store/releases/latest/download/sub-store.bundle.js'
-  })
-const resolveHelper = () =>
-  resolveResource({
-    file: 'party.mihomo.helper',
-    downloadURL: `https://github.com/mihomo-party-org/mihomo-party-helper/releases/download/${arch}/party.mihomo.helper`
   })
 const resolveSubstoreFrontend = async () => {
   const tempDir = path.join(TEMP_DIR, 'substore-frontend')
@@ -391,8 +395,7 @@ const tasks = [
   {
     name: 'sysproxy',
     func: resolveSysproxy,
-    retry: 5,
-    winOnly: true
+    retry: 5
   },
   {
     name: 'mihomo-helper',
@@ -427,12 +430,6 @@ const tasks = [
     func: resolve7zip,
     retry: 5,
     winOnly: true
-  },
-  {
-    name: 'helper',
-    func: resolveHelper,
-    retry: 5,
-    darwinOnly: true
   }
 ]
 

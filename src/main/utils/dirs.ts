@@ -53,6 +53,18 @@ export function resourcesFilesDir(): string {
   return path.join(resourcesDir(), 'files')
 }
 
+export function sysProxyBinPath(): string {
+  return path.join(resourcesFilesDir(), process.platform === 'win32' ? 'sysproxy.exe' : 'sysproxy')
+}
+
+export function sysProxyStatePath(): string {
+  return path.join(app.getPath('userData'), 'sysproxy-state.json')
+}
+
+export function sysProxyLockPath(): string {
+  return path.join(app.getPath('userData'), 'sysproxy.lock')
+}
+
 export function themesDir(): string {
   return path.join(dataDir(), 'themes')
 }

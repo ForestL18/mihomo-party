@@ -23,7 +23,6 @@
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^3.0.0",
-    "@mihomo-party/sysproxy": "^2.0.8",
     "adm-zip": "^0.5.16",
     "axios": "^1.22.0",
     "chokidar": "^4.0.1",

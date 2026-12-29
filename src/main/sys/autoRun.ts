@@ -5,6 +5,7 @@ import { exec } from 'child_process'
 import { existsSync } from 'fs'
 import { promisify } from 'util'
 import path from 'path'
+import { syncSysProxyAutoRun } from './sysproxy'
 
 const appName = 'mihomo-party'
 let autoRunPending = Promise.resolve()
@@ -113,11 +114,12 @@ export function enableAutoRun(): Promise<void> {
       )
     }
     if (process.platform === 'darwin') {
-      if (await checkAutoRunInternal()) return
-      const execPromise = promisify(exec)
-      await execPromise(
-        `osascript -e 'tell application "System Events" to make login item at end with properties {path:"${exePath().split('.app')[0]}.app", hidden:false}'`
-      )
+      if (!(await checkAutoRunInternal())) {
+        const execPromise = promisify(exec)
+        await execPromise(
+          `osascript -e 'tell application "System Events" to make login item at end with properties {path:"${exePath().split('.app')[0]}.app", hidden:false}'`
+        )
+      }
     }
     if (process.platform === 'linux') {
       let desktop = `
@@ -140,6 +142,7 @@ Categories=Utility;
       const desktopFilePath = path.join(autostartDir, `${appName}.desktop`)
       await writeAtomic(desktopFilePath, desktop)
     }
+    await syncSysProxyAutoRun(true).catch(() => {})
   })
 }
 
@@ -148,6 +151,7 @@ export function disableAutoRun(): Promise<void> {
     if (process.platform === 'win32') {
       const execPromise = promisify(exec)
       await execPromise(`%SystemRoot%\\System32\\schtasks.exe /delete /tn "${appName}" /f`)
+      await rm(path.join(taskDir(), `${appName}.xml`), { force: true }).catch(() => {})
     }
     if (process.platform === 'darwin') {
       const execPromise = promisify(exec)
@@ -159,5 +163,6 @@ export function disableAutoRun(): Promise<void> {
       const desktopFilePath = path.join(homeDir, '.config', 'autostart', `${appName}.desktop`)
       await rm(desktopFilePath, { force: true })
     }
+    await syncSysProxyAutoRun(false).catch(() => {})
   })
 }

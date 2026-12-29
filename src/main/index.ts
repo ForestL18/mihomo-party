@@ -18,13 +18,16 @@ import {
 import { addProfileItem, getAppConfig, patchAppConfig } from './config'
 import { quitWithoutCore, startOrResumeCore, stopCore } from './core/manager'
 import {
+  claimSysProxySession,
   disableSysProxySync,
+  isSysProxyShutdownDisabled,
   pauseSysProxyRetry,
-  startWinSysProxyHolder,
-  stopWinSysProxyHolder,
-  syncWinSysProxyState,
+  resetSysProxyShutdownDisabled,
+  syncSysProxyAutoRun,
+  syncSysProxyState,
   triggerSysProxy
 } from './sys/sysproxy'
+import { checkAutoRun } from './sys/autoRun'
 import icon from '../../resources/icon.png?asset'
 import { createTray, hideDockIcon, showDockIcon } from './resolve/tray'
 import { init } from './utils/init'
@@ -47,7 +50,6 @@ import { initI18n } from '../shared/i18n'
 import i18next from 'i18next'
 
 let quitTimeout: NodeJS.Timeout | null = null
-let sysProxyDisabled = false
 let sessionGuardWindow: BrowserWindow | null = null
 export let mainWindow: BrowserWindow | null = null
 
@@ -75,9 +77,8 @@ function ensureSessionGuardWindow(): void {
     }
   })
   sessionGuardWindow.on('session-end', () => {
-    if (!sysProxyDisabled) {
+    if (!isSysProxyShutdownDisabled()) {
       disableSysProxySync()
-      sysProxyDisabled = true
     }
     void quitSafely()
   })
@@ -283,6 +284,7 @@ async function shutdown(): Promise<boolean> {
     await stopCore()
   } catch (error) {
     // Leave the running controller, proxy and owner intact for a retry.
+    resetSysProxyShutdownDisabled()
     pauseSysProxyRetry(false)
     clearQuitAction()
     dialog.showErrorBox(i18next.t('mihomo.error.coreStopFailed'), String(error))
@@ -296,11 +298,11 @@ async function shutdown(): Promise<boolean> {
     stopSubStoreBackendServer(),
     stopSubStoreFrontendServer()
   ])
-  if (!sysProxyDisabled) {
-    await triggerSysProxy(false).catch(() => disableSysProxySync())
-    sysProxyDisabled = true
+  if (!isSysProxyShutdownDisabled()) {
+    await triggerSysProxy(false).catch(() => {
+      disableSysProxySync()
+    })
   }
-  stopWinSysProxyHolder()
   runQuitAction()
   app.exit()
   return true
@@ -319,13 +321,15 @@ if (gotTheLock) {
   })
 
   app.on('will-quit', () => {
-    if (!sysProxyDisabled) {
+    if (!isSysProxyShutdownDisabled()) {
       disableSysProxySync()
-      sysProxyDisabled = true
     }
   })
 
   powerMonitor.on('shutdown', () => {
+    if (!isSysProxyShutdownDisabled()) {
+      disableSysProxySync()
+    }
     void quitSafely()
   })
 
@@ -336,6 +340,9 @@ if (gotTheLock) {
     // Set app user model id for windows
     electronApp.setAppUserModelId('party.mihomo.app')
     ensureSessionGuardWindow()
+    // Claim the current boot session as early as possible so an OS logon
+    // boot-guard never races with slow init / Sub-Store / Core startup.
+    await claimSysProxySession().catch(() => {})
 
     try {
       await initPromise
@@ -347,6 +354,10 @@ if (gotTheLock) {
         appConfig.language = systemLanguage
       }
       await initI18n({ lng: appConfig.language })
+      const autoRunEnabled = await checkAutoRun().catch(() => undefined)
+      if (autoRunEnabled !== undefined) {
+        await syncSysProxyAutoRun(autoRunEnabled).catch(() => {})
+      }
     } catch (e) {
       startupReady.resolve()
       dialog.showErrorBox(
@@ -360,13 +371,13 @@ if (gotTheLock) {
     try {
       const resumed = await startOrResumeCore()
       // A failed takeover must leave the previous owner's system proxy alone.
-      await startWinSysProxyHolder(notifySysProxyStateChanged)
       const { sysProxy } = await getAppConfig()
       if (await quitting) return
       if (sysProxy.enable) {
         try {
           await triggerSysProxy(true)
         } catch {
+          await triggerSysProxy(false).catch(() => {})
           await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
           notifySysProxyStateChanged()
         }
@@ -385,7 +396,9 @@ if (gotTheLock) {
         app.exit(1)
         return
       }
-      await triggerSysProxy(false).catch(() => disableSysProxySync())
+      await triggerSysProxy(false).catch(() => {
+        disableSysProxySync()
+      })
       await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
       notifySysProxyStateChanged()
     } finally {
@@ -584,7 +597,11 @@ async function createWindowInternal(restoring = false): Promise<void> {
     cancelIdle()
     setWindowCollection(true)
     showDockIcon()
-    void syncWinSysProxyState(notifySysProxyStateChanged).catch(() => {})
+    void syncSysProxyState(notifySysProxyStateChanged).catch(() => {})
+  })
+
+  win.on('focus', () => {
+    void syncSysProxyState(notifySysProxyStateChanged).catch(() => {})
   })
 
   win.on('close', async (event) => {
@@ -603,14 +620,6 @@ async function createWindowInternal(restoring = false): Promise<void> {
 
   mainWindow.on('move', () => {
     if (mainWindow) mainWindowState.saveState(mainWindow)
-  })
-
-  mainWindow.on('session-end', () => {
-    if (!sysProxyDisabled) {
-      disableSysProxySync()
-      sysProxyDisabled = true
-    }
-    void quitSafely()
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {

@@ -110,6 +110,7 @@ const backupDepsStub = `
   export const applyCoreConfigPatch = async (patch) => await s().applyCoreConfigPatch(patch)
   export const getDefaultDevice = async () => 'en0'
   export const toggleSysProxy = async () => true
+  export const syncSysProxyAutoRun = async (enabled) => { s().events.push('sync-autorun:' + enabled) }
   export const mihomoIpcPath = '/tmp/mock.sock'
 `
 
@@ -210,6 +211,7 @@ const hooks = registerHooks({
         specifier === './manager' ||
         specifier === '../sys/ssid' ||
         specifier === '../sys/sysproxy' ||
+        specifier === './sysproxy' ||
         specifier === './server'
       ) {
         return {
@@ -649,6 +651,7 @@ test('autoRun.ts serializes concurrent enable and disable cleanly on Linux witho
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
   t.after(() => Object.defineProperty(process, 'platform', platform))
+  globalThis.servicesTestState.events = []
 
   // Provide a fake .desktop template in the temp dir? On Linux enableAutoRun reads /usr/share/applications/mihomo-party.desktop
   // and falls back to generated desktop content when absent, writing to homeDir/.config/autostart/mihomo-party.desktop.
@@ -659,8 +662,15 @@ test('autoRun.ts serializes concurrent enable and disable cleanly on Linux witho
     autoRun.enableAutoRun()
   ])
   assert.equal(await autoRun.checkAutoRun(), true)
+  assert.deepEqual(globalThis.servicesTestState.events, [
+    'sync-autorun:true',
+    'sync-autorun:false',
+    'sync-autorun:false',
+    'sync-autorun:true'
+  ])
   await autoRun.disableAutoRun()
   assert.equal(await autoRun.checkAutoRun(), false)
+  assert.equal(globalThis.servicesTestState.events.at(-1), 'sync-autorun:false')
 })
 
 test('quit-actions.ts runs deferred action once and clearQuitAction cancels it on failed quit', () => {
