@@ -1,5 +1,6 @@
-import { Button, Divider, Input, Select, SelectItem, Switch } from '@heroui/react'
+import { Button, Divider, Input, SelectItem, Switch } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
+import BaseSelect from '@renderer/components/base/base-select'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
@@ -211,7 +212,7 @@ const Mihomo: React.FC = () => {
             }
             divider
           >
-            <Select
+            <BaseSelect
               disableAnimation
               isDisabled={restarting}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
@@ -226,7 +227,7 @@ const Mihomo: React.FC = () => {
             >
               <SelectItem key="mihomo">{t(CoreMap['mihomo'])}</SelectItem>
               <SelectItem key="mihomo-alpha">{t(CoreMap['mihomo-alpha'])}</SelectItem>
-            </Select>
+            </BaseSelect>
           </SettingItem>
           <SettingItem title={t('mihomo.mixedPort')} divider>
             <div className="flex">
@@ -852,7 +853,7 @@ const Mihomo: React.FC = () => {
             />
           </SettingItem>
           <SettingItem title={t('mihomo.logLevel')} divider>
-            <Select
+            <BaseSelect
               disableAnimation
               isDisabled={restarting}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
@@ -870,10 +871,10 @@ const Mihomo: React.FC = () => {
               <SelectItem key="warning">{t('mihomo.warning')}</SelectItem>
               <SelectItem key="info">{t('mihomo.info')}</SelectItem>
               <SelectItem key="debug">{t('mihomo.debug')}</SelectItem>
-            </Select>
+            </BaseSelect>
           </SettingItem>
           <SettingItem title={t('mihomo.findProcess')} divider>
-            <Select
+            <BaseSelect
               disableAnimation
               isDisabled={restarting}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
@@ -889,7 +890,7 @@ const Mihomo: React.FC = () => {
               <SelectItem key="strict">{t('mihomo.strict')}</SelectItem>
               <SelectItem key="off">{t('mihomo.off')}</SelectItem>
               <SelectItem key="always">{t('mihomo.always')}</SelectItem>
-            </Select>
+            </BaseSelect>
           </SettingItem>
         </SettingCard>
       </BasePage>

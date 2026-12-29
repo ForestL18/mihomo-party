@@ -1,8 +1,9 @@
 import { clearClosed, connectionStore } from '@renderer/utils/live-history'
 import BasePage from '@renderer/components/base/base-page'
+import BaseSelect from '@renderer/components/base/base-select'
 import { mihomoCloseAllConnections, mihomoCloseConnection } from '@renderer/utils/ipc'
 import { Key, useSyncExternalStore, useMemo, useState } from 'react'
-import { Badge, Button, Divider, Input, Select, SelectItem, Tab, Tabs } from '@heroui/react'
+import { Badge, Button, Divider, Input, SelectItem, Tab, Tabs } from '@heroui/react'
 import { calcTraffic } from '@renderer/utils/calc'
 import ConnectionItem from '@renderer/components/connections/connection-item'
 import { Virtuoso } from 'react-virtuoso'
@@ -174,7 +175,7 @@ const Connections: React.FC = () => {
             onValueChange={setFilter}
           />
 
-          <Select
+          <BaseSelect
             disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             size="sm"
@@ -198,7 +199,7 @@ const Connections: React.FC = () => {
             <SelectItem key="download">{t('connections.downloadAmount')}</SelectItem>
             <SelectItem key="uploadSpeed">{t('connections.uploadSpeed')}</SelectItem>
             <SelectItem key="downloadSpeed">{t('connections.downloadSpeed')}</SelectItem>
-          </Select>
+          </BaseSelect>
           <Button
             size="sm"
             isIconOnly

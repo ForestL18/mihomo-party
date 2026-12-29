@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
-import { Button, Input, Select, SelectItem, Switch } from '@heroui/react'
+import BaseSelect from '../base/base-select'
+import { Button, Input, SelectItem, Switch } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import {
@@ -151,7 +152,7 @@ const MihomoConfig: React.FC = () => {
   return (
     <SettingCard>
       <SettingItem title={t('mihomo.memoryLimit')} help={t('mihomo.memoryLimitTooltip')} divider>
-        <Select
+        <BaseSelect
           disableAnimation
           size="sm"
           className="w-[40%]"
@@ -168,7 +169,7 @@ const MihomoConfig: React.FC = () => {
               {size ? size + ' MiB' : t('mihomo.memoryDefault')}
             </SelectItem>
           ))}
-        </Select>
+        </BaseSelect>
       </SettingItem>
       <SettingItem title={t('mihomo.userAgent')} divider>
         <Input
@@ -278,7 +279,7 @@ const MihomoConfig: React.FC = () => {
         />
       </SettingItem>
       <SettingItem title={t('mihomo.proxyColumns.title')} divider>
-        <Select
+        <BaseSelect
           disableAnimation
           classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
           className="w-[150px]"
@@ -295,11 +296,11 @@ const MihomoConfig: React.FC = () => {
           <SelectItem key="2">{t('mihomo.proxyColumns.two')}</SelectItem>
           <SelectItem key="3">{t('mihomo.proxyColumns.three')}</SelectItem>
           <SelectItem key="4">{t('mihomo.proxyColumns.four')}</SelectItem>
-        </Select>
+        </BaseSelect>
       </SettingItem>
       {platform === 'win32' && (
         <SettingItem title={t('mihomo.cpuPriority.title')} divider>
-          <Select
+          <BaseSelect
             disableAnimation
             isDisabled={restarting}
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
@@ -334,7 +335,7 @@ const MihomoConfig: React.FC = () => {
               {t('mihomo.cpuPriority.belowNormal')}
             </SelectItem>
             <SelectItem key="PRIORITY_LOW">{t('mihomo.cpuPriority.low')}</SelectItem>
-          </Select>
+          </BaseSelect>
         </SettingItem>
       )}
       <SettingItem title={t('mihomo.workDir.title')} help={t('mihomo.workDir.tooltip')} divider>

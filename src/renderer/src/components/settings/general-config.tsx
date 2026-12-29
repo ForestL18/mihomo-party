@@ -2,7 +2,8 @@ import { lightDelaySeconds } from '../../../../shared/light-delay'
 import React, { useEffect, useRef, useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
-import { Button, Input, Select, SelectItem, Switch, Tab, Tabs } from '@heroui/react'
+import BaseSelect from '../base/base-select'
+import { Button, Input, SelectItem, Switch, Tab, Tabs } from '@heroui/react'
 import { BiCopy, BiSolidFileImport } from 'react-icons/bi'
 import useSWR from 'swr'
 import {
@@ -108,7 +109,7 @@ const GeneralConfig: React.FC = () => {
       )}
       <SettingCard>
         <SettingItem title={t('settings.language')} divider>
-          <Select
+          <BaseSelect
             disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
@@ -131,7 +132,7 @@ const GeneralConfig: React.FC = () => {
           >
             <SelectItem key="zh-CN">中文简体</SelectItem>
             <SelectItem key="en-US">English</SelectItem>
-          </Select>
+          </BaseSelect>
         </SettingItem>
         <SettingItem title={t('settings.autoStart')} divider>
           <Switch
@@ -288,7 +289,7 @@ const GeneralConfig: React.FC = () => {
           ))}
           divider
         >
-          <Select
+          <BaseSelect
             disableAnimation
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
@@ -310,7 +311,7 @@ const GeneralConfig: React.FC = () => {
             <SelectItem key="bash">Bash</SelectItem>
             <SelectItem key="cmd">CMD</SelectItem>
             <SelectItem key="powershell">PowerShell</SelectItem>
-          </Select>
+          </BaseSelect>
         </SettingItem>
         <SettingItem title={t('settings.showFloatingWindow')} divider>
           <Switch
@@ -500,7 +501,7 @@ const GeneralConfig: React.FC = () => {
           }
         >
           {customThemes && (
-            <Select
+            <BaseSelect
               disableAnimation
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[60%]"
@@ -519,7 +520,7 @@ const GeneralConfig: React.FC = () => {
               {customThemes.map((theme) => (
                 <SelectItem key={theme.key}>{theme.label}</SelectItem>
               ))}
-            </Select>
+            </BaseSelect>
           )}
         </SettingItem>
       </SettingCard>
