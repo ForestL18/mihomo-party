@@ -1,319 +1,161 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { Input, Switch } from '@heroui/react'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
-import { Button, Input, Switch } from '@heroui/react'
-import {
-  patchAppConfig as patchAppConfigIpc,
-  startSubStoreFrontendServer,
-  startSubStoreBackendServer,
-  stopSubStoreFrontendServer,
-  stopSubStoreBackendServer
-} from '@renderer/utils/ipc'
-import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { isValidCron } from 'cron-validator'
+import { SettingsDraft } from '@renderer/utils/settings-draft'
+import React from 'react'
 import { useTranslation } from 'react-i18next'
 
-const SubStoreConfig: React.FC = () => {
+const SUBSTORE_KEYS: (keyof SettingsDraft)[] = [
+  'useSubStore',
+  'deferSubStore',
+  'subStoreHost',
+  'useCustomSubStore',
+  'customSubStoreUrl',
+  'useProxyInSubStore',
+  'subStoreBackendSyncCron',
+  'subStoreBackendDownloadCron',
+  'subStoreBackendUploadCron'
+]
+
+interface Props {
+  draft: SettingsDraft
+  dirtyFields: ReadonlySet<keyof SettingsDraft>
+  invalidFields: ReadonlySet<keyof SettingsDraft>
+  saving: boolean
+  onFieldChange: <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => void
+}
+
+const SubStoreConfig: React.FC<Props> = ({
+  draft,
+  dirtyFields,
+  invalidFields,
+  saving,
+  onFieldChange
+}) => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
-  const {
-    useSubStore = true,
-    useCustomSubStore = false,
-    useProxyInSubStore = false,
-    subStoreHost = '127.0.0.1',
-    customSubStoreUrl,
-    subStoreBackendSyncCron,
-    subStoreBackendDownloadCron,
-    subStoreBackendUploadCron
-  } = appConfig || {}
+  const cardModified = SUBSTORE_KEYS.some((k) => dirtyFields.has(k))
 
-  const [customSubStoreUrlValue, setCustomSubStoreUrlValue] = useState(customSubStoreUrl)
-  const customUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const customUrlPendingRef = useRef<string | undefined>(undefined)
-  const customUrlInFlightRef = useRef(0)
-  const patchAppConfigRef = useRef(patchAppConfig)
-  patchAppConfigRef.current = patchAppConfig
-  const subStoreToggleQueueRef = useRef(Promise.resolve())
-  const [busy, setBusy] = useState(false)
-  const busyCountRef = useRef(0)
-
-  const enqueueSubStoreAction = (action: () => Promise<void>): void => {
-    busyCountRef.current++
-    setBusy(true)
-    const task = subStoreToggleQueueRef.current.then(async () => {
-      try {
-        await action()
-      } catch (e) {
-        alert(e)
-      } finally {
-        await mutateAppConfig()
-        busyCountRef.current--
-        if (busyCountRef.current === 0) setBusy(false)
-      }
-    })
-    subStoreToggleQueueRef.current = task.catch(() => {})
-  }
-
-  useEffect(() => {
-    if (
-      !customUrlTimerRef.current &&
-      customUrlInFlightRef.current === 0 &&
-      customSubStoreUrl !== undefined
-    ) {
-      setCustomSubStoreUrlValue(customSubStoreUrl)
-    }
-  }, [customSubStoreUrl])
-  useEffect(() => {
-    return (): void => {
-      if (customUrlTimerRef.current) {
-        clearTimeout(customUrlTimerRef.current)
-        customUrlTimerRef.current = null
-        if (customUrlPendingRef.current !== undefined) {
-          void patchAppConfigRef.current({ customSubStoreUrl: customUrlPendingRef.current })
-          customUrlPendingRef.current = undefined
-        }
-      }
-    }
-  }, [])
-  const setCustomSubStoreUrl = (v: string): void => {
-    customUrlPendingRef.current = v
-    if (customUrlTimerRef.current) clearTimeout(customUrlTimerRef.current)
-    customUrlTimerRef.current = setTimeout(() => {
-      customUrlTimerRef.current = null
-      const pending = customUrlPendingRef.current
-      customUrlPendingRef.current = undefined
-      if (pending === undefined) return
-      customUrlInFlightRef.current++
-      void patchAppConfigRef.current({ customSubStoreUrl: pending }).finally(() => {
-        customUrlInFlightRef.current--
-      })
-    }, 500)
-  }
-  const syncCron = subStoreBackendSyncCron ?? ''
-  const downloadCron = subStoreBackendDownloadCron ?? ''
-  const uploadCron = subStoreBackendUploadCron ?? ''
-  const [subStoreBackendSyncCronValue, setSubStoreBackendSyncCronValue] = useState(syncCron)
-  const [subStoreBackendDownloadCronValue, setSubStoreBackendDownloadCronValue] =
-    useState(downloadCron)
-  const [subStoreBackendUploadCronValue, setSubStoreBackendUploadCronValue] = useState(uploadCron)
-  useEffect(() => {
-    setSubStoreBackendSyncCronValue(syncCron)
-  }, [syncCron])
-  useEffect(() => {
-    setSubStoreBackendDownloadCronValue(downloadCron)
-  }, [downloadCron])
-  useEffect(() => {
-    setSubStoreBackendUploadCronValue(uploadCron)
-  }, [uploadCron])
   return (
-    <SettingCard title={t('substore.title')}>
-      <SettingItem title={t('substore.enable')} divider={useSubStore}>
+    <SettingCard title={t('substore.title')} modified={cardModified}>
+      <SettingItem
+        title={t('substore.enable')}
+        modified={dirtyFields.has('useSubStore')}
+        divider={draft.useSubStore}
+      >
         <Switch
           size="sm"
-          isDisabled={busy}
-          isSelected={useSubStore}
-          onValueChange={(v) => {
-            enqueueSubStoreAction(async () => {
-              await patchAppConfigIpc({ useSubStore: v })
-              if (v) {
-                await startSubStoreFrontendServer()
-                await startSubStoreBackendServer()
-              } else {
-                await stopSubStoreFrontendServer()
-                await stopSubStoreBackendServer()
-              }
-            })
-          }}
+          isDisabled={saving}
+          isSelected={draft.useSubStore}
+          onValueChange={(v) => onFieldChange('useSubStore', v)}
         />
       </SettingItem>
-      {useSubStore && (
+      {draft.useSubStore && (
         <>
-          <SettingItem title={t('substore.defer')} help={t('substore.deferTooltip')} divider>
+          <SettingItem
+            title={t('substore.defer')}
+            help={t('substore.deferTooltip')}
+            modified={dirtyFields.has('deferSubStore')}
+            divider
+          >
             <Switch
               size="sm"
+              isDisabled={saving}
               aria-label={t('substore.defer')}
-              isSelected={appConfig?.deferSubStore === true}
-              onValueChange={(value) => patchAppConfig({ deferSubStore: value })}
+              isSelected={draft.deferSubStore}
+              onValueChange={(v) => onFieldChange('deferSubStore', v)}
             />
           </SettingItem>
-          <SettingItem title={t('substore.allowLan')} divider>
+          <SettingItem
+            title={t('substore.allowLan')}
+            modified={dirtyFields.has('subStoreHost')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={busy}
-              isSelected={subStoreHost === '0.0.0.0'}
-              onValueChange={(v) => {
-                enqueueSubStoreAction(async () => {
-                  await patchAppConfigIpc({ subStoreHost: v ? '0.0.0.0' : '127.0.0.1' })
-                  await startSubStoreFrontendServer()
-                  await startSubStoreBackendServer()
-                })
-              }}
+              isDisabled={saving}
+              isSelected={draft.subStoreHost === '0.0.0.0'}
+              onValueChange={(v) => onFieldChange('subStoreHost', v ? '0.0.0.0' : '127.0.0.1')}
             />
           </SettingItem>
-          <SettingItem title={t('substore.useCustomBackend')} divider>
+          <SettingItem
+            title={t('substore.useCustomBackend')}
+            modified={dirtyFields.has('useCustomSubStore')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={busy}
-              isSelected={useCustomSubStore}
-              onValueChange={(v) => {
-                enqueueSubStoreAction(async () => {
-                  await patchAppConfigIpc({ useCustomSubStore: v })
-                  if (v) {
-                    await stopSubStoreBackendServer()
-                  } else {
-                    await startSubStoreBackendServer()
-                  }
-                })
-              }}
+              isDisabled={saving}
+              isSelected={draft.useCustomSubStore}
+              onValueChange={(v) => onFieldChange('useCustomSubStore', v)}
             />
           </SettingItem>
-          {useCustomSubStore ? (
-            <SettingItem title={t('substore.customBackendUrl.title')}>
+          {draft.useCustomSubStore ? (
+            <SettingItem
+              title={t('substore.customBackendUrl.title')}
+              modified={dirtyFields.has('customSubStoreUrl')}
+            >
               <Input
                 size="sm"
                 className="w-[60%]"
-                value={customSubStoreUrlValue}
+                value={draft.customSubStoreUrl}
                 placeholder={t('substore.customBackendUrl.placeholder')}
-                onValueChange={(v: string) => {
-                  setCustomSubStoreUrlValue(v)
-                  setCustomSubStoreUrl(v)
-                }}
+                onValueChange={(v: string) => onFieldChange('customSubStoreUrl', v)}
               />
             </SettingItem>
           ) : (
             <>
-              <SettingItem title={t('substore.useProxy')} divider>
+              <SettingItem
+                title={t('substore.useProxy')}
+                modified={dirtyFields.has('useProxyInSubStore')}
+                divider
+              >
                 <Switch
                   size="sm"
-                  isDisabled={busy}
-                  isSelected={useProxyInSubStore}
-                  onValueChange={(v) => {
-                    enqueueSubStoreAction(async () => {
-                      await patchAppConfigIpc({ useProxyInSubStore: v })
-                      await startSubStoreBackendServer()
-                    })
-                  }}
+                  isDisabled={saving}
+                  isSelected={draft.useProxyInSubStore}
+                  onValueChange={(v) => onFieldChange('useProxyInSubStore', v)}
                 />
               </SettingItem>
-              <SettingItem title={t('substore.sync.title')} divider>
-                <div className="flex w-[60%] gap-2">
-                  {subStoreBackendSyncCronValue !== syncCron && (
-                    <Button
-                      data-keep-window
-                      size="sm"
-                      color="primary"
-                      onPress={async () => {
-                        if (
-                          !subStoreBackendSyncCronValue ||
-                          isValidCron(subStoreBackendSyncCronValue)
-                        ) {
-                          try {
-                            await patchAppConfigIpc({
-                              subStoreBackendSyncCron: subStoreBackendSyncCronValue
-                            })
-                            new Notification(t('common.notification.restartRequired'))
-                          } catch (e) {
-                            alert(e)
-                          } finally {
-                            await mutateAppConfig()
-                          }
-                        } else {
-                          alert(t('common.error.invalidCron'))
-                        }
-                      }}
-                    >
-                      {t('common.confirm')}
-                    </Button>
-                  )}
-                  <Input
-                    size="sm"
-                    value={subStoreBackendSyncCronValue}
-                    placeholder={t('substore.sync.placeholder')}
-                    onValueChange={(v: string) => {
-                      setSubStoreBackendSyncCronValue(v)
-                    }}
-                  />
-                </div>
+              <SettingItem
+                title={t('substore.sync.title')}
+                modified={dirtyFields.has('subStoreBackendSyncCron')}
+                divider
+              >
+                <Input
+                  size="sm"
+                  className="w-[60%]"
+                  isInvalid={invalidFields.has('subStoreBackendSyncCron')}
+                  value={draft.subStoreBackendSyncCron}
+                  placeholder={t('substore.sync.placeholder')}
+                  onValueChange={(v: string) => onFieldChange('subStoreBackendSyncCron', v)}
+                />
               </SettingItem>
-              <SettingItem title={t('substore.restore.title')} divider>
-                <div className="flex w-[60%] gap-2">
-                  {subStoreBackendDownloadCronValue !== downloadCron && (
-                    <Button
-                      data-keep-window
-                      size="sm"
-                      color="primary"
-                      onPress={async () => {
-                        if (
-                          !subStoreBackendDownloadCronValue ||
-                          isValidCron(subStoreBackendDownloadCronValue)
-                        ) {
-                          try {
-                            await patchAppConfigIpc({
-                              subStoreBackendDownloadCron: subStoreBackendDownloadCronValue
-                            })
-                            new Notification(t('common.notification.restartRequired'))
-                          } catch (e) {
-                            alert(e)
-                          } finally {
-                            await mutateAppConfig()
-                          }
-                        } else {
-                          alert(t('common.error.invalidCron'))
-                        }
-                      }}
-                    >
-                      {t('common.confirm')}
-                    </Button>
-                  )}
-                  <Input
-                    size="sm"
-                    value={subStoreBackendDownloadCronValue}
-                    placeholder={t('substore.restore.placeholder')}
-                    onValueChange={(v: string) => {
-                      setSubStoreBackendDownloadCronValue(v)
-                    }}
-                  />
-                </div>
+              <SettingItem
+                title={t('substore.restore.title')}
+                modified={dirtyFields.has('subStoreBackendDownloadCron')}
+                divider
+              >
+                <Input
+                  size="sm"
+                  className="w-[60%]"
+                  isInvalid={invalidFields.has('subStoreBackendDownloadCron')}
+                  value={draft.subStoreBackendDownloadCron}
+                  placeholder={t('substore.restore.placeholder')}
+                  onValueChange={(v: string) => onFieldChange('subStoreBackendDownloadCron', v)}
+                />
               </SettingItem>
-              <SettingItem title={t('substore.backup.title')}>
-                <div className="flex w-[60%] gap-2">
-                  {subStoreBackendUploadCronValue !== uploadCron && (
-                    <Button
-                      data-keep-window
-                      size="sm"
-                      color="primary"
-                      onPress={async () => {
-                        if (
-                          !subStoreBackendUploadCronValue ||
-                          isValidCron(subStoreBackendUploadCronValue)
-                        ) {
-                          try {
-                            await patchAppConfigIpc({
-                              subStoreBackendUploadCron: subStoreBackendUploadCronValue
-                            })
-                            new Notification(t('common.notification.restartRequired'))
-                          } catch (e) {
-                            alert(e)
-                          } finally {
-                            await mutateAppConfig()
-                          }
-                        } else {
-                          alert(t('common.error.invalidCron'))
-                        }
-                      }}
-                    >
-                      {t('common.confirm')}
-                    </Button>
-                  )}
-                  <Input
-                    size="sm"
-                    value={subStoreBackendUploadCronValue}
-                    placeholder={t('substore.backup.placeholder')}
-                    onValueChange={(v: string) => {
-                      setSubStoreBackendUploadCronValue(v)
-                    }}
-                  />
-                </div>
+              <SettingItem
+                title={t('substore.backup.title')}
+                modified={dirtyFields.has('subStoreBackendUploadCron')}
+              >
+                <Input
+                  size="sm"
+                  className="w-[60%]"
+                  isInvalid={invalidFields.has('subStoreBackendUploadCron')}
+                  value={draft.subStoreBackendUploadCron}
+                  placeholder={t('substore.backup.placeholder')}
+                  onValueChange={(v: string) => onFieldChange('subStoreBackendUploadCron', v)}
+                />
               </SettingItem>
             </>
           )}

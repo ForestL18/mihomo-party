@@ -1,5 +1,5 @@
 import { lazy } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, RouteObject } from 'react-router-dom'
 
 const Override = lazy(() => import('@renderer/pages/override'))
 const Proxies = lazy(() => import('@renderer/pages/proxies'))
@@ -16,7 +16,7 @@ const DNS = lazy(() => import('@renderer/pages/dns'))
 const Sniffer = lazy(() => import('@renderer/pages/sniffer'))
 const SubStore = lazy(() => import('@renderer/pages/substore'))
 
-const routes = [
+const routes: RouteObject[] = [
   {
     path: '/mihomo',
     element: <Mihomo />
@@ -74,8 +74,12 @@ const routes = [
     element: <SubStore />
   },
   {
-    path: '/',
-    element: <Navigate to="/proxies" />
+    index: true,
+    element: <Navigate to="/proxies" replace />
+  },
+  {
+    path: '*',
+    element: <Navigate to="/proxies" replace />
   }
 ]
 

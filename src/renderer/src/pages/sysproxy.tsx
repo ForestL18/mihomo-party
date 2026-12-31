@@ -5,10 +5,10 @@ import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import PacEditorModal from '@renderer/components/sysproxy/pac-editor-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
+import { useFormDraft } from '@renderer/hooks/use-form-draft'
 import { platform } from '@renderer/utils/init'
 import { openUWPTool, saveAndEnableSysProxy } from '@renderer/utils/ipc'
-import { Key, useState } from 'react'
-import React from 'react'
+import React, { Key, useMemo, useState } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
 
@@ -18,84 +18,77 @@ function FindProxyForURL(url, host) {
 }
 `
 
-const Sysproxy: React.FC = () => {
-  const defaultBypass: string[] =
-    platform === 'linux'
-      ? ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1']
-      : platform === 'darwin'
-        ? [
-            '127.0.0.1',
-            '192.168.0.0/16',
-            '10.0.0.0/8',
-            '172.16.0.0/12',
-            'localhost',
-            '*.local',
-            '*.crashlytics.com',
-            '<local>'
-          ]
-        : [
-            'localhost',
-            '127.*',
-            '192.168.*',
-            '10.*',
-            '172.16.*',
-            '172.17.*',
-            '172.18.*',
-            '172.19.*',
-            '172.20.*',
-            '172.21.*',
-            '172.22.*',
-            '172.23.*',
-            '172.24.*',
-            '172.25.*',
-            '172.26.*',
-            '172.27.*',
-            '172.28.*',
-            '172.29.*',
-            '172.30.*',
-            '172.31.*',
-            '<local>'
-          ]
+const defaultBypass: string[] =
+  platform === 'linux'
+    ? ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1']
+    : platform === 'darwin'
+      ? [
+          '127.0.0.1',
+          '192.168.0.0/16',
+          '10.0.0.0/8',
+          '172.16.0.0/12',
+          'localhost',
+          '*.local',
+          '*.crashlytics.com',
+          '<local>'
+        ]
+      : [
+          'localhost',
+          '127.*',
+          '192.168.*',
+          '10.*',
+          '172.16.*',
+          '172.17.*',
+          '172.18.*',
+          '172.19.*',
+          '172.20.*',
+          '172.21.*',
+          '172.22.*',
+          '172.23.*',
+          '172.24.*',
+          '172.25.*',
+          '172.26.*',
+          '172.27.*',
+          '172.28.*',
+          '172.29.*',
+          '172.30.*',
+          '172.31.*',
+          '<local>'
+        ]
 
+interface SysproxyDraft extends Record<string, unknown> {
+  host: string
+  bypass: string[]
+  mode: SysProxyMode
+  pacScript: string
+}
+
+const Sysproxy: React.FC = () => {
   const { t } = useTranslation()
   const { appConfig, mutateAppConfig } = useAppConfig()
   const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
-  const [changed, setChanged] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const dirtyRef = React.useRef(false)
-  const editVersionRef = React.useRef(0)
-  const [values, originSetValues] = useState({
-    enable: sysProxy.enable,
-    host: sysProxy.host ?? '',
-    bypass: sysProxy.bypass ?? defaultBypass,
-    mode: sysProxy.mode ?? 'manual',
-    pacScript: sysProxy.pacScript ?? defaultPacScript
-  })
 
-  React.useEffect(() => {
-    if (appConfig?.sysProxy && !dirtyRef.current && !saving) {
-      originSetValues({
-        enable: appConfig.sysProxy.enable,
-        host: appConfig.sysProxy.host ?? '',
-        bypass: appConfig.sysProxy.bypass ?? defaultBypass,
-        mode: appConfig.sysProxy.mode ?? 'manual',
-        pacScript: appConfig.sysProxy.pacScript ?? defaultPacScript
-      })
-    }
-  }, [appConfig, saving])
+  const serverState = useMemo<SysproxyDraft>(
+    () => ({
+      host: sysProxy.host ?? '',
+      bypass: sysProxy.bypass ?? defaultBypass,
+      mode: sysProxy.mode ?? 'manual',
+      pacScript: sysProxy.pacScript ?? defaultPacScript
+    }),
+    [sysProxy.host, sysProxy.bypass, sysProxy.mode, sysProxy.pacScript]
+  )
 
-  const setValues = (v: typeof values): void => {
-    editVersionRef.current++
-    dirtyRef.current = true
-    originSetValues(v)
-    setChanged(true)
-  }
+  const { draft, dirtyFields, dirtyCount, dirty, saving, setField, discard, runSave } =
+    useFormDraft({
+      serverState,
+      ready: Boolean(appConfig)
+    })
 
   const [openPacEditor, setOpenPacEditor] = useState(false)
   const [showResetBypassConfirm, setShowResetBypassConfirm] = useState(false)
 
   const handleBypassChange = (value: string, index: number): void => {
-    const newBypass = [...values.bypass]
+    const newBypass = [...draft.bypass]
     if (index === newBypass.length) {
       if (value.trim() !== '') {
         newBypass.push(value)
@@ -107,59 +100,46 @@ const Sysproxy: React.FC = () => {
         newBypass[index] = value
       }
     }
-    setValues({ ...values, bypass: newBypass })
+    setField('bypass', newBypass)
   }
 
   const onSave = async (): Promise<void> => {
-    if (saving) return
-    const savedVersion = editVersionRef.current
-    setSaving(true)
-    try {
-      await saveAndEnableSysProxy({
-        host: values.host,
-        bypass: values.bypass,
-        mode: values.mode,
-        pacScript: values.pacScript
-      })
-      if (editVersionRef.current === savedVersion) {
-        dirtyRef.current = false
-        setChanged(false)
+    await runSave(async ({ draft: saveDraft }) => {
+      try {
+        await saveAndEnableSysProxy({
+          host: saveDraft.host,
+          bypass: saveDraft.bypass,
+          mode: saveDraft.mode,
+          pacScript: saveDraft.pacScript
+        })
+      } catch (e) {
+        alert(e)
+        throw e
+      } finally {
+        await mutateAppConfig()
+        window.electron.ipcRenderer.send('updateTrayMenu')
+        window.electron.ipcRenderer.send('updateFloatingWindow')
       }
-    } catch (e) {
-      alert(e)
-    } finally {
-      await mutateAppConfig()
-      window.electron.ipcRenderer.send('updateTrayMenu')
-      window.electron.ipcRenderer.send('updateFloatingWindow')
-      setSaving(false)
-    }
+    })
   }
 
   return (
     <BasePage
-      keepWindow={changed || saving}
       title={t('sysproxy.title')}
-      header={
-        changed && (
-          <Button
-            color="primary"
-            className="app-nodrag"
-            size="sm"
-            isLoading={saving}
-            isDisabled={saving}
-            onPress={onSave}
-          >
-            {t('common.save')}
-          </Button>
-        )
-      }
+      saveBar={{
+        dirty,
+        dirtyCount,
+        saving,
+        onSave,
+        onDiscard: discard
+      }}
     >
       {openPacEditor && (
         <PacEditorModal
-          script={values.pacScript || defaultPacScript}
+          script={draft.pacScript || defaultPacScript}
           onCancel={() => setOpenPacEditor(false)}
           onConfirm={(script: string) => {
-            setValues({ ...values, pacScript: script })
+            setField('pacScript', script)
             setOpenPacEditor(false)
           }}
         />
@@ -171,29 +151,29 @@ const Sysproxy: React.FC = () => {
           content={t('sysproxy.bypass.resetConfirm.content')}
           onCancel={() => setShowResetBypassConfirm(false)}
           onConfirm={() => {
-            setValues({ ...values, bypass: [...defaultBypass] })
+            setField('bypass', [...defaultBypass])
             setShowResetBypassConfirm(false)
           }}
         />
       )}
       <SettingCard className="sysproxy-settings">
-        <SettingItem title={t('sysproxy.host.title')} divider>
+        <SettingItem title={t('sysproxy.host.title')} modified={dirtyFields.has('host')} divider>
           <Input
             size="sm"
             className="w-[50%]"
-            value={values.host}
+            value={draft.host}
             placeholder={t('sysproxy.host.placeholder')}
             onValueChange={(v) => {
-              setValues({ ...values, host: v })
+              setField('host', v)
             }}
           />
         </SettingItem>
-        <SettingItem title={t('sysproxy.mode.title')} divider>
+        <SettingItem title={t('sysproxy.mode.title')} modified={dirtyFields.has('mode')} divider>
           <Tabs
             size="sm"
             color="primary"
-            selectedKey={values.mode}
-            onSelectionChange={(key: Key) => setValues({ ...values, mode: key as SysProxyMode })}
+            selectedKey={draft.mode}
+            onSelectionChange={(key: Key) => setField('mode', key as SysProxyMode)}
           >
             <Tab key="manual" title={t('sysproxy.mode.manual')} />
             <Tab key="auto" title={t('sysproxy.mode.pac')} />
@@ -212,14 +192,14 @@ const Sysproxy: React.FC = () => {
           </SettingItem>
         )}
 
-        {values.mode === 'auto' && (
-          <SettingItem title={t('sysproxy.mode.title')}>
+        {draft.mode === 'auto' && (
+          <SettingItem title={t('sysproxy.mode.title')} modified={dirtyFields.has('pacScript')}>
             <Button size="sm" onPress={() => setOpenPacEditor(true)} variant="bordered">
               {t('sysproxy.pac.edit')}
             </Button>
           </SettingItem>
         )}
-        {values.mode === 'manual' && (
+        {draft.mode === 'manual' && (
           <>
             <SettingItem title={t('sysproxy.bypass.resetDefault')} divider>
               <Button size="sm" onPress={() => setShowResetBypassConfirm(true)}>
@@ -227,8 +207,14 @@ const Sysproxy: React.FC = () => {
               </Button>
             </SettingItem>
             <div className="flex flex-col items-stretch">
-              <h3 className="mb-2">{t('sysproxy.bypass.title')}</h3>
-              {[...values.bypass, ''].map((domain, index) => (
+              <h3
+                className={`mb-2 ${
+                  dirtyFields.has('bypass') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
+                }`}
+              >
+                {t('sysproxy.bypass.title')}
+              </h3>
+              {[...draft.bypass, ''].map((domain, index) => (
                 <div key={index} className="mb-2 flex">
                   <Input
                     fullWidth
@@ -237,7 +223,7 @@ const Sysproxy: React.FC = () => {
                     value={domain}
                     onValueChange={(v) => handleBypassChange(v, index)}
                   />
-                  {index < values.bypass.length && (
+                  {index < draft.bypass.length && (
                     <Button
                       className="ml-2"
                       size="sm"

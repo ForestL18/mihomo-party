@@ -3,11 +3,16 @@ import BasePage from '@renderer/components/base/base-page'
 import BaseSelect from '@renderer/components/base/base-select'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
+import InterfaceModal from '@renderer/components/mihomo/interface-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
+import { useFormDraft } from '@renderer/hooks/use-form-draft'
+import {
+  buildMihomoServerState,
+  planMihomoSave,
+  validateMihomoDraft
+} from '@renderer/utils/mihomo-draft'
 import { platform } from '@renderer/utils/init'
-import { FaNetworkWired } from 'react-icons/fa'
-import { IoMdCloudDownload } from 'react-icons/io'
 import {
   mihomoUpgrade,
   patchAppConfig as patchAppConfigIpc,
@@ -16,8 +21,9 @@ import {
   restartCore,
   restartSubStoreBackendIfRunning
 } from '@renderer/utils/ipc'
-import React, { useState } from 'react'
-import InterfaceModal from '@renderer/components/mihomo/interface-modal'
+import React, { useMemo, useState } from 'react'
+import { FaNetworkWired } from 'react-icons/fa'
+import { IoMdCloudDownload } from 'react-icons/io'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
 
@@ -26,159 +32,76 @@ const CoreMap = {
   'mihomo-alpha': 'mihomo.alphaVersion'
 }
 
-function parsePortInput(value: string): number | null {
-  if (!/^\d+$/.test(value)) return null
-  const parsed = Number(value)
-  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65535) return null
-  return parsed
-}
-
 const Mihomo: React.FC = () => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
-  const {
-    core = 'mihomo',
-    maxLogDays = 7,
-    disableLoopbackDetector,
-    disableEmbedCA,
-    disableSystemCA,
-    skipSystemIpv6Check,
-    skipSafePathCheck,
-    safePaths = ''
-  } = appConfig || {}
+  const { appConfig, mutateAppConfig } = useAppConfig()
   const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
-  const {
-    ipv6,
-    'external-controller': externalController = '',
-    secret,
-    authentication = [],
-    'skip-auth-prefixes': skipAuthPrefixes = ['127.0.0.1/32'],
-    'log-level': logLevel = 'info',
-    'find-process-mode': findProcessMode = 'strict',
-    'allow-lan': allowLan,
-    'lan-allowed-ips': lanAllowedIps = ['0.0.0.0/0', '::/0'],
-    'lan-disallowed-ips': lanDisallowedIps = [],
-    'unified-delay': unifiedDelay,
-    'tcp-concurrent': tcpConcurrent,
-    'mixed-port': mixedPort = 7890,
-    'socks-port': socksPort = 7891,
-    port: httpPort = 7892,
-    'redir-port': redirPort = 0,
-    'tproxy-port': tproxyPort = 0,
-    profile = {}
-  } = controledMihomoConfig || {}
-  const { 'store-selected': storeSelected, 'store-fake-ip': storeFakeIp } = profile
 
-  const [safePathsInput, setSafePathsInput] = useState(safePaths)
-  const [maxLogDaysInput, setMaxLogDaysInput] = useState(maxLogDays.toString())
-  const [mixedPortInput, setMixedPortInput] = useState(mixedPort.toString())
-  const [socksPortInput, setSocksPortInput] = useState(socksPort.toString())
-  const [httpPortInput, setHttpPortInput] = useState(httpPort.toString())
-  const [redirPortInput, setRedirPortInput] = useState(redirPort.toString())
-  const [tproxyPortInput, setTproxyPortInput] = useState(tproxyPort.toString())
-  const [externalControllerInput, setExternalControllerInput] = useState(externalController)
-  const [secretInput, setSecretInput] = useState(secret)
-  const [lanAllowedIpsInput, setLanAllowedIpsInput] = useState(lanAllowedIps)
-  const [lanDisallowedIpsInput, setLanDisallowedIpsInput] = useState(lanDisallowedIps)
-  const [authenticationInput, setAuthenticationInput] = useState(authentication)
-  const [skipAuthPrefixesInput, setSkipAuthPrefixesInput] = useState(skipAuthPrefixes)
+  const serverState = useMemo(
+    () => buildMihomoServerState(appConfig, controledMihomoConfig),
+    [appConfig, controledMihomoConfig]
+  )
+
+  const { draft, dirtyFields, dirtyCount, dirty, saving, setField, discard, runSave } =
+    useFormDraft({
+      serverState,
+      ready: Boolean(appConfig && controledMihomoConfig)
+    })
+
   const [upgrading, setUpgrading] = useState(false)
-  const [savingMixedPort, setSavingMixedPort] = useState(false)
   const [lanOpen, setLanOpen] = useState(false)
 
-  const parsedMixedPort = parsePortInput(mixedPortInput)
-  const parsedSocksPort = parsePortInput(socksPortInput)
-  const parsedHttpPort = parsePortInput(httpPortInput)
-  const parsedRedirPort = parsePortInput(redirPortInput)
-  const parsedTproxyPort = parsePortInput(tproxyPortInput)
+  const validation = useMemo(() => validateMihomoDraft(draft, platform), [draft])
 
-  const lanAllowedIpsKey = JSON.stringify(lanAllowedIps)
-  const lanDisallowedIpsKey = JSON.stringify(lanDisallowedIps)
-  const authenticationKey = JSON.stringify(authentication)
-  const skipAuthPrefixesKey = JSON.stringify(skipAuthPrefixes)
-
-  React.useEffect(() => {
-    setSafePathsInput(safePaths)
-  }, [safePaths])
-  React.useEffect(() => {
-    setMaxLogDaysInput(maxLogDays.toString())
-  }, [maxLogDays])
-  React.useEffect(() => {
-    setMixedPortInput(mixedPort.toString())
-  }, [mixedPort])
-  React.useEffect(() => {
-    setSocksPortInput(socksPort.toString())
-  }, [socksPort])
-  React.useEffect(() => {
-    setHttpPortInput(httpPort.toString())
-  }, [httpPort])
-  React.useEffect(() => {
-    setRedirPortInput(redirPort.toString())
-  }, [redirPort])
-  React.useEffect(() => {
-    setTproxyPortInput(tproxyPort.toString())
-  }, [tproxyPort])
-  React.useEffect(() => {
-    setExternalControllerInput(externalController)
-  }, [externalController])
-  React.useEffect(() => {
-    setSecretInput(secret)
-  }, [secret])
-  React.useEffect(() => {
-    setLanAllowedIpsInput(lanAllowedIps)
-  }, [lanAllowedIpsKey])
-  React.useEffect(() => {
-    setLanDisallowedIpsInput(lanDisallowedIps)
-  }, [lanDisallowedIpsKey])
-  React.useEffect(() => {
-    setAuthenticationInput(authentication)
-  }, [authenticationKey])
-  React.useEffect(() => {
-    setSkipAuthPrefixesInput(skipAuthPrefixes)
-  }, [skipAuthPrefixesKey])
-
-  const [restarting, setRestarting] = React.useState(false)
-  const restartingCountRef = React.useRef(0)
-
-  const onChangeNeedRestart = async (patch: Partial<IMihomoConfig>): Promise<boolean> => {
-    restartingCountRef.current++
-    setRestarting(true)
-    try {
-      await patchControledAndRestart(patch)
-      return true
-    } catch (e) {
-      alert(e)
-      return false
-    } finally {
-      await mutateControledMihomoConfig()
-      restartingCountRef.current--
-      if (restartingCountRef.current === 0) setRestarting(false)
-    }
-  }
-
-  const handleConfigChangeWithRestart = async (key: string, value: unknown): Promise<void> => {
-    restartingCountRef.current++
-    setRestarting(true)
-    try {
-      await patchAppConfigIpc({ [key]: value })
-      await restartCore()
-    } catch (e) {
-      alert(e)
-    } finally {
-      await mutateAppConfig()
-      window.dispatchEvent(new Event('mihomo-core-changed'))
-      restartingCountRef.current--
-      if (restartingCountRef.current === 0) setRestarting(false)
-    }
+  const onSave = async (): Promise<void> => {
+    if (!validation.valid) return
+    await runSave(async ({ baseline: saveBaseline, draft: saveDraft }) => {
+      const plan = planMihomoSave(saveBaseline, saveDraft)
+      try {
+        if (Object.keys(plan.appConfigPatch).length > 0) {
+          await patchAppConfigIpc(plan.appConfigPatch)
+        }
+        if (Object.keys(plan.controledPatch).length > 0) {
+          await patchControledAndRestart(plan.controledPatch)
+        } else if (plan.needsCoreRestart) {
+          await restartCore()
+        }
+        if (plan.needsMixedPortSideEffects) {
+          await restartSubStoreBackendIfRunning()
+          await refreshSysProxyIfEnabled()
+        }
+      } catch (e) {
+        alert(e)
+        throw e
+      } finally {
+        await Promise.all([mutateAppConfig(), mutateControledMihomoConfig()])
+        if (plan.needsCoreChangedEvent) {
+          window.dispatchEvent(new Event('mihomo-core-changed'))
+        }
+      }
+    })
   }
 
   return (
     <>
       {lanOpen && <InterfaceModal onClose={() => setLanOpen(false)} />}
-      <BasePage keepWindow={upgrading || savingMixedPort || restarting} title={t('mihomo.title')}>
+      <BasePage
+        keepWindow={upgrading}
+        title={t('mihomo.title')}
+        saveBar={{
+          dirty,
+          dirtyCount,
+          saving,
+          canSave: validation.valid,
+          validationError: validation.errorKey ? t(validation.errorKey) : undefined,
+          onSave,
+          onDiscard: discard
+        }}
+      >
         <SettingCard>
           <SettingItem
             title={t('mihomo.coreVersion')}
+            modified={dirtyFields.has('core')}
             actions={
               <Button
                 size="sm"
@@ -214,249 +137,135 @@ const Mihomo: React.FC = () => {
           >
             <BaseSelect
               disableAnimation
-              isDisabled={restarting}
+              isDisabled={saving}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
               aria-label={t('mihomo.selectCoreVersion')}
-              selectedKeys={new Set([core])}
+              selectedKeys={new Set([draft.core])}
               disallowEmptySelection={true}
-              onSelectionChange={async (v) => {
-                handleConfigChangeWithRestart('core', v.currentKey as 'mihomo' | 'mihomo-alpha')
+              onSelectionChange={(v) => {
+                if (v.currentKey) {
+                  setField('core', v.currentKey as 'mihomo' | 'mihomo-alpha')
+                }
               }}
             >
               <SelectItem key="mihomo">{t(CoreMap['mihomo'])}</SelectItem>
               <SelectItem key="mihomo-alpha">{t(CoreMap['mihomo-alpha'])}</SelectItem>
             </BaseSelect>
           </SettingItem>
-          <SettingItem title={t('mihomo.mixedPort')} divider>
-            <div className="flex">
-              {mixedPortInput !== mixedPort.toString() && (
-                <Button
-                  data-keep-window
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  isLoading={savingMixedPort}
-                  isDisabled={savingMixedPort || parsedMixedPort === null}
-                  onPress={async () => {
-                    if (savingMixedPort || parsedMixedPort === null) return
-                    setSavingMixedPort(true)
-                    try {
-                      const ok = await onChangeNeedRestart({ 'mixed-port': parsedMixedPort })
-                      if (ok) {
-                        await restartSubStoreBackendIfRunning()
-                        await refreshSysProxyIfEnabled()
-                      }
-                    } catch (e) {
-                      alert(e)
-                    } finally {
-                      setSavingMixedPort(false)
-                    }
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
-
-              <Input
-                size="sm"
-                type="number"
-                className="w-[100px]"
-                value={mixedPortInput}
-                max={65535}
-                min={0}
-                onValueChange={setMixedPortInput}
-              />
-            </div>
+          <SettingItem
+            title={t('mihomo.mixedPort')}
+            modified={dirtyFields.has('mixedPort')}
+            divider
+          >
+            <Input
+              size="sm"
+              type="number"
+              className="w-[100px]"
+              isInvalid={validation.invalidFields.has('mixedPort')}
+              value={draft.mixedPort}
+              max={65535}
+              min={0}
+              onValueChange={(v) => setField('mixedPort', v)}
+            />
           </SettingItem>
-          <SettingItem title={t('mihomo.socksPort')} divider>
-            <div className="flex">
-              {socksPortInput !== socksPort.toString() && (
-                <Button
-                  data-keep-window
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  isDisabled={parsedSocksPort === null}
-                  onPress={() => {
-                    if (parsedSocksPort === null) return
-                    onChangeNeedRestart({ 'socks-port': parsedSocksPort })
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
-
-              <Input
-                size="sm"
-                type="number"
-                className="w-[100px]"
-                value={socksPortInput}
-                max={65535}
-                min={0}
-                onValueChange={setSocksPortInput}
-              />
-            </div>
+          <SettingItem
+            title={t('mihomo.socksPort')}
+            modified={dirtyFields.has('socksPort')}
+            divider
+          >
+            <Input
+              size="sm"
+              type="number"
+              className="w-[100px]"
+              isInvalid={validation.invalidFields.has('socksPort')}
+              value={draft.socksPort}
+              max={65535}
+              min={0}
+              onValueChange={(v) => setField('socksPort', v)}
+            />
           </SettingItem>
-          <SettingItem title={t('mihomo.httpPort')} divider>
-            <div className="flex">
-              {httpPortInput !== httpPort.toString() && (
-                <Button
-                  data-keep-window
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  isDisabled={parsedHttpPort === null}
-                  onPress={() => {
-                    if (parsedHttpPort === null) return
-                    onChangeNeedRestart({ port: parsedHttpPort })
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
-
-              <Input
-                size="sm"
-                type="number"
-                className="w-[100px]"
-                value={httpPortInput}
-                max={65535}
-                min={0}
-                onValueChange={setHttpPortInput}
-              />
-            </div>
+          <SettingItem title={t('mihomo.httpPort')} modified={dirtyFields.has('httpPort')} divider>
+            <Input
+              size="sm"
+              type="number"
+              className="w-[100px]"
+              isInvalid={validation.invalidFields.has('httpPort')}
+              value={draft.httpPort}
+              max={65535}
+              min={0}
+              onValueChange={(v) => setField('httpPort', v)}
+            />
           </SettingItem>
           {platform !== 'win32' && (
-            <SettingItem title={t('mihomo.redirPort')} divider>
-              <div className="flex">
-                {redirPortInput !== redirPort.toString() && (
-                  <Button
-                    data-keep-window
-                    size="sm"
-                    color="primary"
-                    className="mr-2"
-                    isDisabled={parsedRedirPort === null}
-                    onPress={() => {
-                      if (parsedRedirPort === null) return
-                      onChangeNeedRestart({ 'redir-port': parsedRedirPort })
-                    }}
-                  >
-                    {t('mihomo.confirm')}
-                  </Button>
-                )}
-
-                <Input
-                  size="sm"
-                  type="number"
-                  className="w-[100px]"
-                  value={redirPortInput}
-                  max={65535}
-                  min={0}
-                  onValueChange={setRedirPortInput}
-                />
-              </div>
+            <SettingItem
+              title={t('mihomo.redirPort')}
+              modified={dirtyFields.has('redirPort')}
+              divider
+            >
+              <Input
+                size="sm"
+                type="number"
+                className="w-[100px]"
+                isInvalid={validation.invalidFields.has('redirPort')}
+                value={draft.redirPort}
+                max={65535}
+                min={0}
+                onValueChange={(v) => setField('redirPort', v)}
+              />
             </SettingItem>
           )}
           {platform === 'linux' && (
-            <SettingItem title="TProxy 端口" divider>
-              <div className="flex">
-                {tproxyPortInput !== tproxyPort.toString() && (
-                  <Button
-                    data-keep-window
-                    size="sm"
-                    color="primary"
-                    className="mr-2"
-                    isDisabled={parsedTproxyPort === null}
-                    onPress={() => {
-                      if (parsedTproxyPort === null) return
-                      onChangeNeedRestart({ 'tproxy-port': parsedTproxyPort })
-                    }}
-                  >
-                    {t('mihomo.confirm')}
-                  </Button>
-                )}
-
-                <Input
-                  size="sm"
-                  type="number"
-                  className="w-[100px]"
-                  value={tproxyPortInput}
-                  max={65535}
-                  min={0}
-                  onValueChange={setTproxyPortInput}
-                />
-              </div>
+            <SettingItem title="TProxy 端口" modified={dirtyFields.has('tproxyPort')} divider>
+              <Input
+                size="sm"
+                type="number"
+                className="w-[100px]"
+                isInvalid={validation.invalidFields.has('tproxyPort')}
+                value={draft.tproxyPort}
+                max={65535}
+                min={0}
+                onValueChange={(v) => setField('tproxyPort', v)}
+              />
             </SettingItem>
           )}
-          <SettingItem title={t('mihomo.externalController')} divider>
-            <div className="flex">
-              {externalControllerInput !== externalController && (
-                <Button
-                  data-keep-window
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  onPress={() => {
-                    onChangeNeedRestart({
-                      'external-controller': externalControllerInput
-                    })
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
-
-              <Input
-                size="sm"
-                className="w-[200px]"
-                value={externalControllerInput}
-                onValueChange={(v) => {
-                  setExternalControllerInput(v)
-                }}
-              />
-            </div>
+          <SettingItem
+            title={t('mihomo.externalController')}
+            modified={dirtyFields.has('externalController')}
+            divider
+          >
+            <Input
+              size="sm"
+              className="w-[200px]"
+              value={draft.externalController}
+              onValueChange={(v) => setField('externalController', v)}
+            />
           </SettingItem>
-          <SettingItem title={t('mihomo.externalControllerSecret')} divider>
-            <div className="flex">
-              {secretInput !== secret && (
-                <Button
-                  data-keep-window
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  onPress={() => {
-                    onChangeNeedRestart({ secret: secretInput })
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
-
-              <Input
-                size="sm"
-                type="password"
-                className="w-[200px]"
-                value={secretInput}
-                onValueChange={(v) => {
-                  setSecretInput(v)
-                }}
-              />
-            </div>
+          <SettingItem
+            title={t('mihomo.externalControllerSecret')}
+            modified={dirtyFields.has('secret')}
+            divider
+          >
+            <Input
+              size="sm"
+              type="password"
+              className="w-[200px]"
+              value={draft.secret}
+              onValueChange={(v) => setField('secret', v)}
+            />
           </SettingItem>
-          <SettingItem title={t('mihomo.ipv6')} divider>
+          <SettingItem title={t('mihomo.ipv6')} modified={dirtyFields.has('ipv6')} divider>
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={ipv6}
-              onValueChange={(v) => {
-                onChangeNeedRestart({ ipv6: v })
-              }}
+              isDisabled={saving}
+              isSelected={draft.ipv6}
+              onValueChange={(v) => setField('ipv6', v)}
             />
           </SettingItem>
           <SettingItem
             title={t('mihomo.allowLanConnection')}
+            modified={dirtyFields.has('allowLan')}
             actions={
               <Button
                 size="sm"
@@ -473,137 +282,107 @@ const Mihomo: React.FC = () => {
           >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={allowLan}
-              onValueChange={(v) => {
-                onChangeNeedRestart({ 'allow-lan': v })
-              }}
+              isDisabled={saving}
+              isSelected={draft.allowLan}
+              onValueChange={(v) => setField('allowLan', v)}
             />
           </SettingItem>
-          {allowLan && (
+          {draft.allowLan && (
             <>
-              <SettingItem title={t('mihomo.allowedIpSegments')}>
-                {JSON.stringify(lanAllowedIpsInput) !== JSON.stringify(lanAllowedIps) && (
-                  <Button
-                    data-keep-window
-                    size="sm"
-                    color="primary"
-                    onPress={() => {
-                      onChangeNeedRestart({ 'lan-allowed-ips': lanAllowedIpsInput })
-                    }}
-                  >
-                    {t('mihomo.confirm')}
-                  </Button>
-                )}
-              </SettingItem>
+              <SettingItem
+                title={t('mihomo.allowedIpSegments')}
+                modified={dirtyFields.has('lanAllowedIps')}
+              />
               <div className="flex flex-col items-stretch mt-2">
-                {[...lanAllowedIpsInput, ''].map((ipcidr, index) => {
-                  return (
-                    <div key={index} className="flex mb-2">
-                      <Input
+                {[...draft.lanAllowedIps, ''].map((ipcidr, index) => (
+                  <div key={index} className="flex mb-2">
+                    <Input
+                      size="sm"
+                      fullWidth
+                      placeholder="IP 段"
+                      value={ipcidr || ''}
+                      onValueChange={(v) => {
+                        if (index === draft.lanAllowedIps.length) {
+                          setField('lanAllowedIps', [...draft.lanAllowedIps, v])
+                        } else {
+                          setField(
+                            'lanAllowedIps',
+                            draft.lanAllowedIps.map((a, i) => (i === index ? v : a))
+                          )
+                        }
+                      }}
+                    />
+                    {index < draft.lanAllowedIps.length && (
+                      <Button
+                        className="ml-2"
                         size="sm"
-                        fullWidth
-                        placeholder="IP 段"
-                        value={ipcidr || ''}
-                        onValueChange={(v) => {
-                          if (index === lanAllowedIpsInput.length) {
-                            setLanAllowedIpsInput([...lanAllowedIpsInput, v])
-                          } else {
-                            setLanAllowedIpsInput(
-                              lanAllowedIpsInput.map((a, i) => (i === index ? v : a))
-                            )
-                          }
-                        }}
-                      />
-                      {index < lanAllowedIpsInput.length && (
-                        <Button
-                          className="ml-2"
-                          size="sm"
-                          variant="flat"
-                          color="warning"
-                          onPress={() =>
-                            setLanAllowedIpsInput(lanAllowedIpsInput.filter((_, i) => i !== index))
-                          }
-                        >
-                          <MdDeleteForever className="text-lg" />
-                        </Button>
-                      )}
-                    </div>
-                  )
-                })}
+                        variant="flat"
+                        color="warning"
+                        onPress={() =>
+                          setField(
+                            'lanAllowedIps',
+                            draft.lanAllowedIps.filter((_, i) => i !== index)
+                          )
+                        }
+                      >
+                        <MdDeleteForever className="text-lg" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
               </div>
               <Divider className="mb-2" />
-              <SettingItem title={t('mihomo.disallowedIpSegments')}>
-                {JSON.stringify(lanDisallowedIpsInput) !== JSON.stringify(lanDisallowedIps) && (
-                  <Button
-                    data-keep-window
-                    size="sm"
-                    color="primary"
-                    onPress={() => {
-                      onChangeNeedRestart({ 'lan-disallowed-ips': lanDisallowedIpsInput })
-                    }}
-                  >
-                    {t('mihomo.confirm')}
-                  </Button>
-                )}
-              </SettingItem>
+              <SettingItem
+                title={t('mihomo.disallowedIpSegments')}
+                modified={dirtyFields.has('lanDisallowedIps')}
+              />
               <div className="flex flex-col items-stretch mt-2">
-                {[...lanDisallowedIpsInput, ''].map((ipcidr, index) => {
-                  return (
-                    <div key={index} className="flex mb-2">
-                      <Input
+                {[...draft.lanDisallowedIps, ''].map((ipcidr, index) => (
+                  <div key={index} className="flex mb-2">
+                    <Input
+                      size="sm"
+                      fullWidth
+                      placeholder="IP 段"
+                      value={ipcidr || ''}
+                      onValueChange={(v) => {
+                        if (index === draft.lanDisallowedIps.length) {
+                          setField('lanDisallowedIps', [...draft.lanDisallowedIps, v])
+                        } else {
+                          setField(
+                            'lanDisallowedIps',
+                            draft.lanDisallowedIps.map((a, i) => (i === index ? v : a))
+                          )
+                        }
+                      }}
+                    />
+                    {index < draft.lanDisallowedIps.length && (
+                      <Button
+                        className="ml-2"
                         size="sm"
-                        fullWidth
-                        placeholder="IP 段"
-                        value={ipcidr || ''}
-                        onValueChange={(v) => {
-                          if (index === lanDisallowedIpsInput.length) {
-                            setLanDisallowedIpsInput([...lanDisallowedIpsInput, v])
-                          } else {
-                            setLanDisallowedIpsInput(
-                              lanDisallowedIpsInput.map((a, i) => (i === index ? v : a))
-                            )
-                          }
-                        }}
-                      />
-                      {index < lanDisallowedIpsInput.length && (
-                        <Button
-                          className="ml-2"
-                          size="sm"
-                          variant="flat"
-                          color="warning"
-                          onPress={() =>
-                            setLanDisallowedIpsInput(
-                              lanDisallowedIpsInput.filter((_, i) => i !== index)
-                            )
-                          }
-                        >
-                          <MdDeleteForever className="text-lg" />
-                        </Button>
-                      )}
-                    </div>
-                  )
-                })}
+                        variant="flat"
+                        color="warning"
+                        onPress={() =>
+                          setField(
+                            'lanDisallowedIps',
+                            draft.lanDisallowedIps.filter((_, i) => i !== index)
+                          )
+                        }
+                      >
+                        <MdDeleteForever className="text-lg" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
               </div>
               <Divider className="mb-2" />
             </>
           )}
-          <SettingItem title={t('mihomo.userVerification')}>
-            {JSON.stringify(authenticationInput) !== JSON.stringify(authentication) && (
-              <Button
-                data-keep-window
-                size="sm"
-                color="primary"
-                onPress={() => {
-                  onChangeNeedRestart({ authentication: authenticationInput })
-                }}
-              >
-                {t('mihomo.confirm')}
-              </Button>
-            )}
-          </SettingItem>
+          <SettingItem
+            title={t('mihomo.userVerification')}
+            modified={dirtyFields.has('authentication')}
+          />
           <div className="flex flex-col items-stretch mt-2">
-            {[...authenticationInput, ''].map((auth, index) => {
+            {[...draft.authentication, ''].map((auth, index) => {
               const [user, pass] = auth.split(':')
               return (
                 <div key={index} className="flex mb-2">
@@ -614,11 +393,15 @@ const Mihomo: React.FC = () => {
                       placeholder={t('mihomo.username.placeholder')}
                       value={user || ''}
                       onValueChange={(v) => {
-                        if (index === authenticationInput.length) {
-                          setAuthenticationInput([...authenticationInput, `${v}:${pass || ''}`])
+                        if (index === draft.authentication.length) {
+                          setField('authentication', [
+                            ...draft.authentication,
+                            `${v}:${pass || ''}`
+                          ])
                         } else {
-                          setAuthenticationInput(
-                            authenticationInput.map((a, i) =>
+                          setField(
+                            'authentication',
+                            draft.authentication.map((a, i) =>
                               i === index ? `${v}:${pass || ''}` : a
                             )
                           )
@@ -634,25 +417,32 @@ const Mihomo: React.FC = () => {
                       placeholder={t('mihomo.password.placeholder')}
                       value={pass || ''}
                       onValueChange={(v) => {
-                        if (index === authenticationInput.length) {
-                          setAuthenticationInput([...authenticationInput, `${user || ''}:${v}`])
+                        if (index === draft.authentication.length) {
+                          setField('authentication', [
+                            ...draft.authentication,
+                            `${user || ''}:${v}`
+                          ])
                         } else {
-                          setAuthenticationInput(
-                            authenticationInput.map((a, i) =>
+                          setField(
+                            'authentication',
+                            draft.authentication.map((a, i) =>
                               i === index ? `${user || ''}:${v}` : a
                             )
                           )
                         }
                       }}
                     />
-                    {index < authenticationInput.length && (
+                    {index < draft.authentication.length && (
                       <Button
                         className="ml-2"
                         size="sm"
                         variant="flat"
                         color="warning"
                         onPress={() =>
-                          setAuthenticationInput(authenticationInput.filter((_, i) => i !== index))
+                          setField(
+                            'authentication',
+                            draft.authentication.filter((_, i) => i !== index)
+                          )
                         }
                       >
                         <MdDeleteForever className="text-lg" />
@@ -664,206 +454,199 @@ const Mihomo: React.FC = () => {
             })}
           </div>
           <Divider className="mb-2" />
-          <SettingItem title={t('mihomo.skipAuthPrefixes')}>
-            {JSON.stringify(skipAuthPrefixesInput) !== JSON.stringify(skipAuthPrefixes) && (
-              <Button
-                data-keep-window
-                size="sm"
-                color="primary"
-                onPress={() => {
-                  onChangeNeedRestart({ 'skip-auth-prefixes': skipAuthPrefixesInput })
-                }}
-              >
-                {t('mihomo.confirm')}
-              </Button>
-            )}
-          </SettingItem>
+          <SettingItem
+            title={t('mihomo.skipAuthPrefixes')}
+            modified={dirtyFields.has('skipAuthPrefixes')}
+          />
           <div className="flex flex-col items-stretch mt-2">
-            {[...skipAuthPrefixesInput, ''].map((ipcidr, index) => {
-              return (
-                <div key={index} className="flex mb-2">
-                  <Input
-                    isDisabled={index === 0}
+            {[...draft.skipAuthPrefixes, ''].map((ipcidr, index) => (
+              <div key={index} className="flex mb-2">
+                <Input
+                  isDisabled={index === 0}
+                  size="sm"
+                  fullWidth
+                  placeholder={t('mihomo.ipSegment.placeholder')}
+                  value={ipcidr || ''}
+                  onValueChange={(v) => {
+                    if (index === draft.skipAuthPrefixes.length) {
+                      setField('skipAuthPrefixes', [...draft.skipAuthPrefixes, v])
+                    } else {
+                      setField(
+                        'skipAuthPrefixes',
+                        draft.skipAuthPrefixes.map((a, i) => (i === index ? v : a))
+                      )
+                    }
+                  }}
+                />
+                {index < draft.skipAuthPrefixes.length && index !== 0 && (
+                  <Button
+                    className="ml-2"
                     size="sm"
-                    fullWidth
-                    placeholder={t('mihomo.ipSegment.placeholder')}
-                    value={ipcidr || ''}
-                    onValueChange={(v) => {
-                      if (index === skipAuthPrefixesInput.length) {
-                        setSkipAuthPrefixesInput([...skipAuthPrefixesInput, v])
-                      } else {
-                        setSkipAuthPrefixesInput(
-                          skipAuthPrefixesInput.map((a, i) => (i === index ? v : a))
-                        )
-                      }
-                    }}
-                  />
-                  {index < skipAuthPrefixesInput.length && index !== 0 && (
-                    <Button
-                      className="ml-2"
-                      size="sm"
-                      variant="flat"
-                      color="warning"
-                      onPress={() =>
-                        setSkipAuthPrefixesInput(
-                          skipAuthPrefixesInput.filter((_, i) => i !== index)
-                        )
-                      }
-                    >
-                      <MdDeleteForever className="text-lg" />
-                    </Button>
-                  )}
-                </div>
-              )
-            })}
+                    variant="flat"
+                    color="warning"
+                    onPress={() =>
+                      setField(
+                        'skipAuthPrefixes',
+                        draft.skipAuthPrefixes.filter((_, i) => i !== index)
+                      )
+                    }
+                  >
+                    <MdDeleteForever className="text-lg" />
+                  </Button>
+                )}
+              </div>
+            ))}
           </div>
           <Divider className="mb-2" />
-          <SettingItem title={t('mihomo.unifiedDelay')} divider>
+          <SettingItem
+            title={t('mihomo.unifiedDelay')}
+            modified={dirtyFields.has('unifiedDelay')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={unifiedDelay}
-              onValueChange={(v) => {
-                onChangeNeedRestart({ 'unified-delay': v })
-              }}
+              isDisabled={saving}
+              isSelected={draft.unifiedDelay}
+              onValueChange={(v) => setField('unifiedDelay', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.tcpConcurrent')} divider>
+          <SettingItem
+            title={t('mihomo.tcpConcurrent')}
+            modified={dirtyFields.has('tcpConcurrent')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={tcpConcurrent}
-              onValueChange={(v) => {
-                onChangeNeedRestart({ 'tcp-concurrent': v })
-              }}
+              isDisabled={saving}
+              isSelected={draft.tcpConcurrent}
+              onValueChange={(v) => setField('tcpConcurrent', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.storeSelectedNode')} divider>
+          <SettingItem
+            title={t('mihomo.storeSelectedNode')}
+            modified={dirtyFields.has('storeSelected')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={storeSelected}
-              onValueChange={(v) => {
-                onChangeNeedRestart({ profile: { 'store-selected': v } })
-              }}
+              isDisabled={saving}
+              isSelected={draft.storeSelected}
+              onValueChange={(v) => setField('storeSelected', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.storeFakeIp')} divider>
+          <SettingItem
+            title={t('mihomo.storeFakeIp')}
+            modified={dirtyFields.has('storeFakeIp')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={storeFakeIp}
-              onValueChange={(v) => {
-                onChangeNeedRestart({ profile: { 'store-fake-ip': v } })
-              }}
+              isDisabled={saving}
+              isSelected={draft.storeFakeIp}
+              onValueChange={(v) => setField('storeFakeIp', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.disableLoopbackDetector')} divider>
+          <SettingItem
+            title={t('mihomo.disableLoopbackDetector')}
+            modified={dirtyFields.has('disableLoopbackDetector')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={disableLoopbackDetector}
-              onValueChange={(v) => {
-                handleConfigChangeWithRestart('disableLoopbackDetector', v)
-              }}
+              isDisabled={saving}
+              isSelected={draft.disableLoopbackDetector}
+              onValueChange={(v) => setField('disableLoopbackDetector', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.disableEmbedCA')} divider>
+          <SettingItem
+            title={t('mihomo.disableEmbedCA')}
+            modified={dirtyFields.has('disableEmbedCA')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={disableEmbedCA}
-              onValueChange={(v) => {
-                handleConfigChangeWithRestart('disableEmbedCA', v)
-              }}
+              isDisabled={saving}
+              isSelected={draft.disableEmbedCA}
+              onValueChange={(v) => setField('disableEmbedCA', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.disableSystemCA')} divider>
+          <SettingItem
+            title={t('mihomo.disableSystemCA')}
+            modified={dirtyFields.has('disableSystemCA')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={disableSystemCA}
-              onValueChange={(v) => {
-                handleConfigChangeWithRestart('disableSystemCA', v)
-              }}
+              isDisabled={saving}
+              isSelected={draft.disableSystemCA}
+              onValueChange={(v) => setField('disableSystemCA', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.skipSystemIpv6Check')} divider>
+          <SettingItem
+            title={t('mihomo.skipSystemIpv6Check')}
+            modified={dirtyFields.has('skipSystemIpv6Check')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={skipSystemIpv6Check}
-              onValueChange={(v) => {
-                handleConfigChangeWithRestart('skipSystemIpv6Check', v)
-              }}
+              isDisabled={saving}
+              isSelected={draft.skipSystemIpv6Check}
+              onValueChange={(v) => setField('skipSystemIpv6Check', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.skipSafePathCheck')} divider>
+          <SettingItem
+            title={t('mihomo.skipSafePathCheck')}
+            modified={dirtyFields.has('skipSafePathCheck')}
+            divider
+          >
             <Switch
               size="sm"
-              isDisabled={restarting}
-              isSelected={skipSafePathCheck}
-              onValueChange={(v) => {
-                handleConfigChangeWithRestart('skipSafePathCheck', v)
-              }}
+              isDisabled={saving}
+              isSelected={draft.skipSafePathCheck}
+              onValueChange={(v) => setField('skipSafePathCheck', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.safePaths')} divider>
-            <div className="flex w-[70%]">
-              {safePathsInput !== safePaths && (
-                <Button
-                  data-keep-window
-                  size="sm"
-                  color="primary"
-                  className="mr-2"
-                  onPress={() => {
-                    handleConfigChangeWithRestart('safePaths', safePathsInput)
-                  }}
-                >
-                  {t('mihomo.confirm')}
-                </Button>
-              )}
-
-              <Input
-                size="sm"
-                // className="w-[200px]"
-                value={safePathsInput}
-                onValueChange={(v) => {
-                  setSafePathsInput(v)
-                }}
-              />
-            </div>
+          <SettingItem
+            title={t('mihomo.safePaths')}
+            modified={dirtyFields.has('safePaths')}
+            divider
+          >
+            <Input
+              size="sm"
+              className="w-[70%]"
+              value={draft.safePaths}
+              onValueChange={(v) => setField('safePaths', v)}
+            />
           </SettingItem>
-          <SettingItem title={t('mihomo.logRetentionDays')} divider>
+          <SettingItem
+            title={t('mihomo.logRetentionDays')}
+            modified={dirtyFields.has('maxLogDays')}
+            divider
+          >
             <Input
               size="sm"
               type="number"
               min={1}
+              isInvalid={validation.invalidFields.has('maxLogDays')}
               className="w-[100px]"
-              value={maxLogDaysInput}
-              onValueChange={(v) => {
-                setMaxLogDaysInput(v)
-                if (/^\d+$/.test(v)) {
-                  const parsed = Number(v)
-                  if (Number.isSafeInteger(parsed) && parsed >= 1) {
-                    patchAppConfig({ maxLogDays: parsed })
-                  }
-                }
-              }}
+              value={draft.maxLogDays}
+              onValueChange={(v) => setField('maxLogDays', v)}
             />
           </SettingItem>
-          <SettingItem title={t('mihomo.logLevel')} divider>
+          <SettingItem title={t('mihomo.logLevel')} modified={dirtyFields.has('logLevel')} divider>
             <BaseSelect
               disableAnimation
-              isDisabled={restarting}
+              isDisabled={saving}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
               aria-label={t('mihomo.selectLogLevel')}
-              selectedKeys={new Set([logLevel])}
+              selectedKeys={new Set([draft.logLevel])}
               disallowEmptySelection={true}
               onSelectionChange={(v) => {
-                onChangeNeedRestart({ 'log-level': v.currentKey as LogLevel })
+                if (v.currentKey) {
+                  setField('logLevel', v.currentKey as LogLevel)
+                }
               }}
             >
               <SelectItem key="silent">{t('mihomo.silent')}</SelectItem>
@@ -873,18 +656,24 @@ const Mihomo: React.FC = () => {
               <SelectItem key="debug">{t('mihomo.debug')}</SelectItem>
             </BaseSelect>
           </SettingItem>
-          <SettingItem title={t('mihomo.findProcess')} divider>
+          <SettingItem
+            title={t('mihomo.findProcess')}
+            modified={dirtyFields.has('findProcessMode')}
+            divider
+          >
             <BaseSelect
               disableAnimation
-              isDisabled={restarting}
+              isDisabled={saving}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[100px]"
               size="sm"
               aria-label={t('mihomo.selectFindProcessMode')}
-              selectedKeys={new Set([findProcessMode])}
+              selectedKeys={new Set([draft.findProcessMode])}
               disallowEmptySelection={true}
               onSelectionChange={(v) => {
-                onChangeNeedRestart({ 'find-process-mode': v.currentKey as FindProcessMode })
+                if (v.currentKey) {
+                  setField('findProcessMode', v.currentKey as FindProcessMode)
+                }
               }}
             >
               <SelectItem key="strict">{t('mihomo.strict')}</SelectItem>

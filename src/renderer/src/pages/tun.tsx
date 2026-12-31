@@ -2,26 +2,57 @@ import { Button, Input, Switch, Tab, Tabs } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
+import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
+import { useFormDraft } from '@renderer/hooks/use-form-draft'
+import { parsePositiveIntInput } from '@renderer/utils/draft'
+import { platform } from '@renderer/utils/init'
 import {
   manualGrantCorePermition,
+  patchAppConfig as patchAppConfigIpc,
   patchControledAndRestart,
   restartCore,
   setupFirewall
 } from '@renderer/utils/ipc'
-import { platform } from '@renderer/utils/init'
-import React, { Key, useRef, useState } from 'react'
-import { useAppConfig } from '@renderer/hooks/use-app-config'
+import React, { Key, useMemo, useState } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
+
+interface TunDraft extends Record<string, unknown> {
+  autoSetDNS: boolean
+  device: string
+  stack: TunStack
+  autoRoute: boolean
+  autoRedirect: boolean
+  autoDetectInterface: boolean
+  strictRoute: boolean
+  disableIcmpForwarding: boolean
+  mtu: string
+  dnsHijack: string[]
+  routeExcludeAddress: string[]
+}
+
+const TUN_KEYS: (keyof TunDraft)[] = [
+  'device',
+  'stack',
+  'autoRoute',
+  'autoRedirect',
+  'autoDetectInterface',
+  'strictRoute',
+  'disableIcmpForwarding',
+  'mtu',
+  'dnsHijack',
+  'routeExcludeAddress'
+]
 
 const Tun: React.FC = () => {
   const { t } = useTranslation()
   const { controledMihomoConfig, mutateControledMihomoConfig } = useControledMihomoConfig()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, mutateAppConfig } = useAppConfig()
   const { autoSetDNS = true } = appConfig || {}
   const { tun } = controledMihomoConfig || {}
   const [loading, setLoading] = useState(false)
+  const [granting, setGranting] = useState(false)
   const {
     device = 'Mihomo',
     stack = 'mixed',
@@ -34,55 +65,47 @@ const Tun: React.FC = () => {
     'dns-hijack': dnsHijack = ['any:53'],
     'route-exclude-address': routeExcludeAddress = []
   } = tun || {}
-  const [changed, setChanged] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [granting, setGranting] = useState(false)
-  const dirtyRef = useRef(false)
-  const editVersionRef = useRef(0)
-  const [values, originSetValues] = useState({
-    device,
-    stack,
-    autoRoute,
-    autoRedirect,
-    autoDetectInterface,
-    strictRoute,
-    disableIcmpForwarding,
-    mtu,
-    dnsHijack,
-    routeExcludeAddress
-  })
-  const [mtuInput, setMtuInput] = useState(mtu.toString())
 
-  React.useEffect(() => {
-    if (controledMihomoConfig && !dirtyRef.current && !saving) {
-      originSetValues({
-        device,
-        stack,
-        autoRoute,
-        autoRedirect,
-        autoDetectInterface,
-        strictRoute,
-        disableIcmpForwarding,
-        mtu,
-        dnsHijack,
-        routeExcludeAddress
-      })
-      setMtuInput(mtu.toString())
-    }
-  }, [controledMihomoConfig, saving])
+  const serverState = useMemo<TunDraft>(
+    () => ({
+      autoSetDNS,
+      device,
+      stack,
+      autoRoute,
+      autoRedirect,
+      autoDetectInterface,
+      strictRoute,
+      disableIcmpForwarding,
+      mtu: mtu.toString(),
+      dnsHijack,
+      routeExcludeAddress
+    }),
+    [
+      autoSetDNS,
+      device,
+      stack,
+      autoRoute,
+      autoRedirect,
+      autoDetectInterface,
+      strictRoute,
+      disableIcmpForwarding,
+      mtu,
+      dnsHijack,
+      routeExcludeAddress
+    ]
+  )
 
-  const parsedMtu = /^\d+$/.test(mtuInput) ? Number(mtuInput) : null
-  const mtuValid = parsedMtu !== null && Number.isSafeInteger(parsedMtu) && parsedMtu >= 1
+  const { draft, dirtyFields, dirtyCount, dirty, saving, setField, discard, runSave } =
+    useFormDraft({
+      serverState,
+      ready: Boolean(controledMihomoConfig && appConfig)
+    })
 
-  const setValues = (v: typeof values): void => {
-    editVersionRef.current++
-    dirtyRef.current = true
-    originSetValues(v)
-    setChanged(true)
-  }
+  const parsedMtu = parsePositiveIntInput(draft.mtu)
+  const mtuValid = parsedMtu !== null
 
   const handleExcludeAddressChange = (value: string, index: number): void => {
-    const newExcludeAddresses = [...values.routeExcludeAddress]
+    const newExcludeAddresses = [...draft.routeExcludeAddress]
     if (index === newExcludeAddresses.length) {
       if (value.trim() !== '') {
         newExcludeAddresses.push(value)
@@ -94,257 +117,276 @@ const Tun: React.FC = () => {
         newExcludeAddresses[index] = value
       }
     }
-    setValues({ ...values, routeExcludeAddress: newExcludeAddresses })
+    setField('routeExcludeAddress', newExcludeAddresses)
   }
 
-  const onSave = async (patch: Partial<IMihomoConfig>): Promise<void> => {
-    if (saving || !mtuValid) return
-    const savedVersion = editVersionRef.current
-    setSaving(true)
-    try {
-      await patchControledAndRestart(patch)
-      if (editVersionRef.current === savedVersion) {
-        dirtyRef.current = false
-        setChanged(false)
+  const onSave = async (): Promise<void> => {
+    if (!mtuValid) return
+    await runSave(async ({ draft: saveDraft, dirtyKeys }) => {
+      const nextMtu = parsePositiveIntInput(saveDraft.mtu)
+      if (nextMtu === null) throw new Error('Invalid MTU')
+      const failedKeys: (keyof TunDraft)[] = []
+      const hasTunDirty = TUN_KEYS.some((k) => dirtyKeys.has(k))
+      try {
+        if (dirtyKeys.has('autoSetDNS')) {
+          try {
+            await patchAppConfigIpc({ autoSetDNS: saveDraft.autoSetDNS })
+          } catch (e) {
+            failedKeys.push('autoSetDNS')
+            alert(e)
+          }
+        }
+        if (hasTunDirty) {
+          try {
+            await patchControledAndRestart({
+              tun: {
+                device: saveDraft.device,
+                stack: saveDraft.stack,
+                'auto-route': saveDraft.autoRoute,
+                'auto-redirect': saveDraft.autoRedirect,
+                'auto-detect-interface': saveDraft.autoDetectInterface,
+                'strict-route': saveDraft.strictRoute,
+                'disable-icmp-forwarding': saveDraft.disableIcmpForwarding,
+                mtu: nextMtu,
+                'dns-hijack': saveDraft.dnsHijack,
+                'route-exclude-address': saveDraft.routeExcludeAddress
+              }
+            })
+          } catch (e) {
+            for (const k of TUN_KEYS) {
+              if (dirtyKeys.has(k)) failedKeys.push(k)
+            }
+            alert(e)
+          }
+        }
+        return { failedKeys }
+      } finally {
+        await Promise.all([mutateAppConfig(), mutateControledMihomoConfig()])
       }
-    } catch (e) {
-      alert(e)
-    } finally {
-      await mutateControledMihomoConfig()
-      setSaving(false)
-    }
+    })
   }
 
   return (
-    <>
-      <BasePage
-        keepWindow={changed || saving || loading || granting}
-        title={t('tun.title')}
-        header={
-          changed && (
+    <BasePage
+      keepWindow={loading || granting}
+      title={t('tun.title')}
+      saveBar={{
+        dirty,
+        dirtyCount,
+        saving,
+        canSave: mtuValid,
+        validationError: !mtuValid ? t('common.error.invalidPositiveInteger') : undefined,
+        onSave,
+        onDiscard: discard
+      }}
+    >
+      <SettingCard className="tun-settings">
+        {platform === 'win32' && (
+          <SettingItem title={t('tun.firewall.title')} divider>
             <Button
               size="sm"
-              className="app-nodrag"
               color="primary"
-              isLoading={saving}
-              isDisabled={saving || !mtuValid}
-              onPress={() =>
-                onSave({
-                  tun: {
-                    device: values.device,
-                    stack: values.stack,
-                    'auto-route': values.autoRoute,
-                    'auto-redirect': values.autoRedirect,
-                    'auto-detect-interface': values.autoDetectInterface,
-                    'strict-route': values.strictRoute,
-                    'disable-icmp-forwarding': values.disableIcmpForwarding,
-                    mtu: values.mtu,
-                    'dns-hijack': values.dnsHijack,
-                    'route-exclude-address': values.routeExcludeAddress
-                  }
-                })
-              }
-            >
-              {t('common.save')}
-            </Button>
-          )
-        }
-      >
-        <SettingCard className="tun-settings">
-          {platform === 'win32' && (
-            <SettingItem title={t('tun.firewall.title')} divider>
-              <Button
-                size="sm"
-                color="primary"
-                isLoading={loading}
-                isDisabled={loading}
-                onPress={async () => {
-                  if (loading) return
-                  setLoading(true)
-                  try {
-                    await setupFirewall()
-                    new Notification(t('tun.notifications.firewallResetSuccess'))
-                    await restartCore()
-                  } catch (e) {
-                    alert(e)
-                  } finally {
-                    setLoading(false)
-                  }
-                }}
-              >
-                {t('tun.firewall.reset')}
-              </Button>
-            </SettingItem>
-          )}
-          {platform !== 'win32' && (
-            <SettingItem title={t('tun.core.title')} divider>
-              <Button
-                size="sm"
-                color="primary"
-                isLoading={granting}
-                isDisabled={granting}
-                onPress={async () => {
-                  if (granting) return
-                  setGranting(true)
-                  try {
-                    await manualGrantCorePermition()
-                    new Notification(t('tun.notifications.coreAuthSuccess'))
-                    await restartCore()
-                  } catch (e) {
-                    alert(e)
-                  } finally {
-                    setGranting(false)
-                  }
-                }}
-              >
-                {t('tun.core.auth')}
-              </Button>
-            </SettingItem>
-          )}
-          {platform === 'darwin' && (
-            <SettingItem title={t('tun.dns.autoSet')} divider>
-              <Switch
-                size="sm"
-                isSelected={autoSetDNS}
-                onValueChange={async (v) => {
-                  await patchAppConfig({ autoSetDNS: v })
-                }}
-              />
-            </SettingItem>
-          )}
-          {platform !== 'darwin' && (
-            <SettingItem title={t('tun.device.title')} divider>
-              <Input
-                size="sm"
-                className="w-[100px]"
-                value={values.device}
-                onValueChange={(v) => {
-                  setValues({ ...values, device: v })
-                }}
-              />
-            </SettingItem>
-          )}
-          <SettingItem title={t('tun.stack.title')} divider>
-            <Tabs
-              size="sm"
-              color="primary"
-              selectedKey={values.stack}
-              onSelectionChange={(key: Key) => setValues({ ...values, stack: key as TunStack })}
-            >
-              <Tab key="mips" title="Mips" />
-              <Tab key="gvisor" title="gVisor" />
-              <Tab key="mixed" title="Mixed" />
-              <Tab key="system" title="System" />
-            </Tabs>
-          </SettingItem>
-          <SettingItem title={t('tun.autoRoute')} divider>
-            <Switch
-              size="sm"
-              isSelected={values.autoRoute}
-              onValueChange={(v) => {
-                setValues({ ...values, autoRoute: v })
-              }}
-            />
-          </SettingItem>
-          {platform === 'linux' && (
-            <SettingItem title={t('tun.autoRedirect')} divider>
-              <Switch
-                size="sm"
-                isSelected={values.autoRedirect}
-                onValueChange={(v) => {
-                  setValues({ ...values, autoRedirect: v })
-                }}
-              />
-            </SettingItem>
-          )}
-          <SettingItem title={t('tun.autoDetectInterface')} divider>
-            <Switch
-              size="sm"
-              isSelected={values.autoDetectInterface}
-              onValueChange={(v) => {
-                setValues({ ...values, autoDetectInterface: v })
-              }}
-            />
-          </SettingItem>
-          <SettingItem title={t('tun.strictRoute')} divider>
-            <Switch
-              size="sm"
-              isSelected={values.strictRoute}
-              onValueChange={(v) => {
-                setValues({ ...values, strictRoute: v })
-              }}
-            />
-          </SettingItem>
-          <SettingItem title={t('tun.disableIcmpForwarding')} divider>
-            <Switch
-              size="sm"
-              isSelected={values.disableIcmpForwarding}
-              onValueChange={(v) => {
-                setValues({ ...values, disableIcmpForwarding: v })
-              }}
-            />
-          </SettingItem>
-          <SettingItem title="MTU" divider>
-            <Input
-              size="sm"
-              type="number"
-              min={1}
-              className="w-[100px]"
-              value={mtuInput}
-              onValueChange={(v) => {
-                setMtuInput(v)
-                if (/^\d+$/.test(v)) {
-                  const parsed = Number(v)
-                  if (Number.isSafeInteger(parsed) && parsed >= 1) {
-                    setValues({ ...values, mtu: parsed })
-                    return
-                  }
+              isLoading={loading}
+              isDisabled={loading}
+              onPress={async () => {
+                if (loading) return
+                setLoading(true)
+                try {
+                  await setupFirewall()
+                  new Notification(t('tun.notifications.firewallResetSuccess'))
+                  await restartCore()
+                } catch (e) {
+                  alert(e)
+                } finally {
+                  setLoading(false)
                 }
-                editVersionRef.current++
-                dirtyRef.current = true
-                setChanged(true)
+              }}
+            >
+              {t('tun.firewall.reset')}
+            </Button>
+          </SettingItem>
+        )}
+        {platform !== 'win32' && (
+          <SettingItem title={t('tun.core.title')} divider>
+            <Button
+              size="sm"
+              color="primary"
+              isLoading={granting}
+              isDisabled={granting}
+              onPress={async () => {
+                if (granting) return
+                setGranting(true)
+                try {
+                  await manualGrantCorePermition()
+                  new Notification(t('tun.notifications.coreAuthSuccess'))
+                  await restartCore()
+                } catch (e) {
+                  alert(e)
+                } finally {
+                  setGranting(false)
+                }
+              }}
+            >
+              {t('tun.core.auth')}
+            </Button>
+          </SettingItem>
+        )}
+        {platform === 'darwin' && (
+          <SettingItem
+            title={t('tun.dns.autoSet')}
+            modified={dirtyFields.has('autoSetDNS')}
+            divider
+          >
+            <Switch
+              size="sm"
+              isSelected={draft.autoSetDNS}
+              onValueChange={(v) => {
+                setField('autoSetDNS', v)
               }}
             />
           </SettingItem>
-          <SettingItem title={t('tun.dnsHijack')} divider>
+        )}
+        {platform !== 'darwin' && (
+          <SettingItem title={t('tun.device.title')} modified={dirtyFields.has('device')} divider>
             <Input
               size="sm"
-              className="w-[50%]"
-              value={values.dnsHijack.join(',')}
+              className="w-[100px]"
+              value={draft.device}
               onValueChange={(v) => {
-                const arr = v !== '' ? v.split(',') : []
-                setValues({ ...values, dnsHijack: arr })
+                setField('device', v)
               }}
             />
           </SettingItem>
-          <div className="flex flex-col items-stretch">
-            <h3 className="mb-2">{t('tun.excludeAddress.title')}</h3>
-            {[...values.routeExcludeAddress, ''].map((address, index) => (
-              <div key={index} className="mb-2 flex">
-                <Input
-                  fullWidth
+        )}
+        <SettingItem title={t('tun.stack.title')} modified={dirtyFields.has('stack')} divider>
+          <Tabs
+            size="sm"
+            color="primary"
+            selectedKey={draft.stack}
+            onSelectionChange={(key: Key) => setField('stack', key as TunStack)}
+          >
+            <Tab key="mips" title="Mips" />
+            <Tab key="gvisor" title="gVisor" />
+            <Tab key="mixed" title="Mixed" />
+            <Tab key="system" title="System" />
+          </Tabs>
+        </SettingItem>
+        <SettingItem title={t('tun.autoRoute')} modified={dirtyFields.has('autoRoute')} divider>
+          <Switch
+            size="sm"
+            isSelected={draft.autoRoute}
+            onValueChange={(v) => {
+              setField('autoRoute', v)
+            }}
+          />
+        </SettingItem>
+        {platform === 'linux' && (
+          <SettingItem
+            title={t('tun.autoRedirect')}
+            modified={dirtyFields.has('autoRedirect')}
+            divider
+          >
+            <Switch
+              size="sm"
+              isSelected={draft.autoRedirect}
+              onValueChange={(v) => {
+                setField('autoRedirect', v)
+              }}
+            />
+          </SettingItem>
+        )}
+        <SettingItem
+          title={t('tun.autoDetectInterface')}
+          modified={dirtyFields.has('autoDetectInterface')}
+          divider
+        >
+          <Switch
+            size="sm"
+            isSelected={draft.autoDetectInterface}
+            onValueChange={(v) => {
+              setField('autoDetectInterface', v)
+            }}
+          />
+        </SettingItem>
+        <SettingItem title={t('tun.strictRoute')} modified={dirtyFields.has('strictRoute')} divider>
+          <Switch
+            size="sm"
+            isSelected={draft.strictRoute}
+            onValueChange={(v) => {
+              setField('strictRoute', v)
+            }}
+          />
+        </SettingItem>
+        <SettingItem
+          title={t('tun.disableIcmpForwarding')}
+          modified={dirtyFields.has('disableIcmpForwarding')}
+          divider
+        >
+          <Switch
+            size="sm"
+            isSelected={draft.disableIcmpForwarding}
+            onValueChange={(v) => {
+              setField('disableIcmpForwarding', v)
+            }}
+          />
+        </SettingItem>
+        <SettingItem title="MTU" modified={dirtyFields.has('mtu')} divider>
+          <Input
+            size="sm"
+            type="number"
+            min={1}
+            isInvalid={!mtuValid}
+            className="w-[100px]"
+            value={draft.mtu}
+            onValueChange={(v) => {
+              setField('mtu', v)
+            }}
+          />
+        </SettingItem>
+        <SettingItem title={t('tun.dnsHijack')} modified={dirtyFields.has('dnsHijack')} divider>
+          <Input
+            size="sm"
+            className="w-[50%]"
+            value={draft.dnsHijack.join(',')}
+            onValueChange={(v) => {
+              const arr = v !== '' ? v.split(',') : []
+              setField('dnsHijack', arr)
+            }}
+          />
+        </SettingItem>
+        <div className="flex flex-col items-stretch">
+          <h3
+            className={`mb-2 ${
+              dirtyFields.has('routeExcludeAddress') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
+            }`}
+          >
+            {t('tun.excludeAddress.title')}
+          </h3>
+          {[...draft.routeExcludeAddress, ''].map((address, index) => (
+            <div key={index} className="mb-2 flex">
+              <Input
+                fullWidth
+                size="sm"
+                placeholder={t('tun.excludeAddress.placeholder')}
+                value={address}
+                onValueChange={(v) => handleExcludeAddressChange(v, index)}
+              />
+              {index < draft.routeExcludeAddress.length && (
+                <Button
+                  className="ml-2"
                   size="sm"
-                  placeholder={t('tun.excludeAddress.placeholder')}
-                  value={address}
-                  onValueChange={(v) => handleExcludeAddressChange(v, index)}
-                />
-                {index < values.routeExcludeAddress.length && (
-                  <Button
-                    className="ml-2"
-                    size="sm"
-                    variant="flat"
-                    color="warning"
-                    onPress={() => handleExcludeAddressChange('', index)}
-                  >
-                    <MdDeleteForever className="text-lg" />
-                  </Button>
-                )}
-              </div>
-            ))}
-          </div>
-        </SettingCard>
-      </BasePage>
-    </>
+                  variant="flat"
+                  color="warning"
+                  onPress={() => handleExcludeAddressChange('', index)}
+                >
+                  <MdDeleteForever className="text-lg" />
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      </SettingCard>
+    </BasePage>
   )
 }
 

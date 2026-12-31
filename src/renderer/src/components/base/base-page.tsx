@@ -1,10 +1,22 @@
 import { Button, Divider } from '@heroui/react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
+import { useUnsavedChanges } from '@renderer/hooks/use-unsaved-changes'
 import { platform } from '@renderer/utils/init'
 import { isAlwaysOnTop, setAlwaysOnTop } from '@renderer/utils/ipc'
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import React, {
+  forwardRef,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { RiPushpin2Fill, RiPushpin2Line } from 'react-icons/ri'
 import { useTranslation } from 'react-i18next'
+import BaseSaveBar, { PageSaveBarProps } from './base-save-bar'
+
+export type { PageSaveBarProps }
 
 interface Props {
   title?: React.ReactNode
@@ -12,12 +24,15 @@ interface Props {
   children?: React.ReactNode
   contentClassName?: string
   keepWindow?: boolean
+  saveBar?: PageSaveBarProps
 }
 let saveOnTop = false
 
 const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
   const { t } = useTranslation()
   const { appConfig } = useAppConfig()
+  const { registerPageState, unregisterPageState } = useUnsavedChanges()
+  const pageId = useId()
   const { useWindowFrame = false } = appConfig || {}
   const [overlayWidth, setOverlayWidth] = React.useState(0)
   const [onTop, setOnTop] = useState(saveOnTop)
@@ -39,16 +54,39 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
     }
   }, [])
 
+  const { saveBar } = props
+  useLayoutEffect(() => {
+    if (saveBar) {
+      registerPageState({
+        id: pageId,
+        dirty: saveBar.dirty,
+        saving: Boolean(saveBar.saving),
+        canSave: saveBar.canSave !== false,
+        onSave: saveBar.onSave
+      })
+    } else {
+      unregisterPageState(pageId)
+    }
+  }, [pageId, saveBar, registerPageState, unregisterPageState])
+
+  useLayoutEffect(() => {
+    return (): void => {
+      unregisterPageState(pageId)
+    }
+  }, [pageId, unregisterPageState])
+
   const contentRef = useRef<HTMLDivElement>(null)
   useImperativeHandle(ref, () => {
     return contentRef.current as HTMLDivElement
   })
 
+  const hasPendingSave = Boolean(saveBar?.dirty || saveBar?.saving)
+
   return (
     <div
-      data-keep-window={props.keepWindow || undefined}
+      data-keep-window={Boolean(props.keepWindow || hasPendingSave) || undefined}
       ref={contentRef}
-      className="w-full h-full"
+      className="relative w-full h-full"
     >
       <div className="sticky top-0 z-40 h-[49px] w-full bg-background">
         <div className="app-drag p-2 flex justify-between h-[48px]">
@@ -79,9 +117,14 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
 
         <Divider />
       </div>
-      <div className="content h-[calc(100vh-49px)] overflow-y-auto custom-scrollbar">
+      <div
+        className={`content h-[calc(100vh-49px)] overflow-y-auto custom-scrollbar ${
+          hasPendingSave ? 'pb-20' : ''
+        }`}
+      >
         {props.children}
       </div>
+      <BaseSaveBar saveBar={saveBar} />
     </div>
   )
 })

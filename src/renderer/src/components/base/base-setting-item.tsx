@@ -9,14 +9,19 @@ interface Props {
   actions?: React.ReactNode
   children?: React.ReactNode
   divider?: boolean
+  modified?: boolean
 }
 
 const SettingItem: React.FC<Props> = (props) => {
-  const { title, help, actions, children, divider = false } = props
+  const { title, help, actions, children, divider = false, modified = false } = props
 
   return (
     <>
-      <div className="select-text h-[32px] w-full flex justify-between">
+      <div
+        className={`select-text h-[32px] w-full flex justify-between ${
+          modified ? 'border-l-2 border-primary pl-2 -ml-2' : ''
+        }`}
+      >
         <div className="h-full flex items-center">
           <h4 className="h-full text-md leading-[32px] whitespace-nowrap">{title}</h4>
           <div>

@@ -1,12 +1,11 @@
 import { useTheme } from 'next-themes'
 import { Suspense, useEffect, useRef, useState } from 'react'
-import { NavigateFunction, useLocation, useNavigate, useRoutes } from 'react-router-dom'
+import { NavigateFunction, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import OutboundModeSwitcher from '@renderer/components/sider/outbound-mode-switcher'
 import SysproxySwitcher from '@renderer/components/sider/sysproxy-switcher'
 import TunSwitcher from '@renderer/components/sider/tun-switcher'
 import { Button, Divider } from '@heroui/react'
 import { IoSettings } from 'react-icons/io5'
-import routes from '@renderer/routes'
 import {
   DndContext,
   closestCorners,
@@ -28,6 +27,7 @@ import MihomoCoreCard from '@renderer/components/sider/mihomo-core-card'
 import ResourceCard from '@renderer/components/sider/resource-card'
 import UpdaterButton from '@renderer/components/updater/updater-button'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
+import { UnsavedChangesProvider } from '@renderer/hooks/use-unsaved-changes'
 import { applyTheme, setNativeTheme, setTitleBarOverlay } from '@renderer/utils/ipc'
 import { platform } from '@renderer/utils/init'
 import { TitleBarOverlayOptions } from 'electron'
@@ -44,7 +44,7 @@ export function getDriver(): ReturnType<typeof driver> | null {
   return driverInstance
 }
 
-const App: React.FC = () => {
+const AppLayout: React.FC = () => {
   const { t } = useTranslation()
   const { appConfig, patchAppConfig } = useAppConfig()
   const {
@@ -78,7 +78,6 @@ const App: React.FC = () => {
   const { setTheme, systemTheme } = useTheme()
   navigate = useNavigate()
   const location = useLocation()
-  const page = useRoutes(routes)
   const setTitlebar = (): void => {
     if (!useWindowFrame && platform !== 'darwin') {
       const options = { height: 48 } as TitleBarOverlayOptions
@@ -328,19 +327,19 @@ const App: React.FC = () => {
   }
 
   const navigateMap = {
-    sysproxy: 'sysproxy',
-    tun: 'tun',
-    profile: 'profiles',
-    proxy: 'proxies',
-    mihomo: 'mihomo',
-    connection: 'connections',
-    dns: 'dns',
-    sniff: 'sniffer',
-    log: 'logs',
-    rule: 'rules',
-    resource: 'resources',
-    override: 'override',
-    substore: 'substore'
+    sysproxy: '/sysproxy',
+    tun: '/tun',
+    profile: '/profiles',
+    proxy: '/proxies',
+    mihomo: '/mihomo',
+    connection: '/connections',
+    dns: '/dns',
+    sniff: '/sniffer',
+    log: '/logs',
+    rule: '/rules',
+    resource: '/resources',
+    override: '/override',
+    substore: '/substore'
   }
 
   const componentMap = {
@@ -471,9 +470,19 @@ const App: React.FC = () => {
         style={{ width: `calc(100% - ${siderWidthValue + 1}px)` }}
         className="main grow h-full overflow-y-auto"
       >
-        <Suspense fallback={null}>{page}</Suspense>
+        <Suspense fallback={null}>
+          <Outlet />
+        </Suspense>
       </div>
     </div>
+  )
+}
+
+const App: React.FC = () => {
+  return (
+    <UnsavedChangesProvider>
+      <AppLayout />
+    </UnsavedChangesProvider>
   )
 }
 

@@ -1,88 +1,46 @@
-import { lightDelaySeconds } from '../../../../shared/light-delay'
-import React, { useEffect, useRef, useState } from 'react'
-import SettingCard from '../base/base-setting-card'
-import SettingItem from '../base/base-setting-item'
-import BaseSelect from '../base/base-select'
 import { Button, Input, SelectItem, Switch, Tab, Tabs } from '@heroui/react'
-import { BiCopy, BiSolidFileImport } from 'react-icons/bi'
-import useSWR from 'swr'
+import { platform } from '@renderer/utils/init'
 import {
   applyTheme,
-  checkAutoRun,
-  closeFloatingWindow,
-  closeTrayIcon,
   copyEnv,
-  disableAutoRun,
-  enableAutoRun,
   fetchThemes,
   getFilePath,
   importThemes,
-  patchAppConfig as patchAppConfigIpc,
-  relaunchApp,
   resolveThemes,
-  showFloatingWindow,
-  showTrayIcon,
-  startMonitor,
   writeTheme
 } from '@renderer/utils/ipc'
-import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { platform } from '@renderer/utils/init'
-import { useTheme } from 'next-themes'
+import { EnvTypeOption, normalizeEnvType, SettingsDraft } from '@renderer/utils/settings-draft'
+import React, { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { BiCopy, BiSolidFileImport } from 'react-icons/bi'
 import { IoMdCloudDownload } from 'react-icons/io'
 import { MdEditDocument } from 'react-icons/md'
+import BaseSelect from '../base/base-select'
+import SettingCard from '../base/base-setting-card'
+import SettingItem from '../base/base-setting-item'
 import CSSEditorModal from './css-editor-modal'
-import { useTranslation } from 'react-i18next'
 
-const GeneralConfig: React.FC = () => {
-  const { t, i18n } = useTranslation()
-  const { data: enable = false, mutate: mutateEnable } = useSWR('checkAutoRun', checkAutoRun)
-  const { appConfig, patchAppConfig, mutateAppConfig } = useAppConfig()
-  const [delayDraft, setDelayDraft] = useState<string>()
+interface Props {
+  draft: SettingsDraft
+  dirtyFields: ReadonlySet<keyof SettingsDraft>
+  invalidFields: ReadonlySet<keyof SettingsDraft>
+  saving: boolean
+  onFieldChange: <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => void
+  onPatchDraft: (partial: Partial<SettingsDraft>) => void
+}
+
+const GeneralConfig: React.FC<Props> = ({
+  draft,
+  dirtyFields,
+  invalidFields,
+  saving,
+  onFieldChange,
+  onPatchDraft
+}) => {
+  const { t } = useTranslation()
   const [customThemes, setCustomThemes] = useState<{ key: string; label: string }[]>()
   const [openCSSEditor, setOpenCSSEditor] = useState(false)
   const [fetching, setFetching] = useState(false)
-  const [togglingAutoStart, setTogglingAutoStart] = useState(false)
-  const [isRelaunching, setIsRelaunching] = useState(false)
-  const uiShellQueueRef = useRef(Promise.resolve())
-  const [uiShellBusy, setUiShellBusy] = useState(false)
-  const uiShellBusyCountRef = useRef(0)
-  const { setTheme } = useTheme()
-
-  const enqueueUiShellAction = (action: () => Promise<void>): void => {
-    uiShellBusyCountRef.current++
-    setUiShellBusy(true)
-    const task = uiShellQueueRef.current.then(async () => {
-      try {
-        await action()
-      } catch (e) {
-        alert(e)
-      } finally {
-        await mutateAppConfig()
-        uiShellBusyCountRef.current--
-        if (uiShellBusyCountRef.current === 0) setUiShellBusy(false)
-      }
-    })
-    uiShellQueueRef.current = task.catch(() => {})
-  }
-  const {
-    silentStart = false,
-    useDockIcon = true,
-    showTraffic = false,
-    proxyInTray = true,
-    disableTray = false,
-    hideNativeTrayIcon = true,
-    showFloatingWindow: showFloating = false,
-    spinFloatingIcon = true,
-    useWindowFrame = false,
-    releaseIdleWindow = true,
-    autoQuitWithoutCore = false,
-    autoQuitWithoutCoreDelay = 60,
-    customTheme = 'default.css',
-    envType = [platform === 'win32' ? 'powershell' : 'bash'],
-    autoCheckUpdate,
-    appTheme = 'system',
-    language = 'zh-CN'
-  } = appConfig || {}
 
   useEffect(() => {
     resolveThemes().then((themes) => {
@@ -94,12 +52,12 @@ const GeneralConfig: React.FC = () => {
     <>
       {openCSSEditor && (
         <CSSEditorModal
-          theme={customTheme}
+          theme={draft.customTheme}
           onCancel={() => setOpenCSSEditor(false)}
           onConfirm={async (css: string) => {
             try {
-              await writeTheme(customTheme, css)
-              await applyTheme(customTheme)
+              await writeTheme(draft.customTheme, css)
+              await applyTheme(draft.customTheme)
               setOpenCSSEditor(false)
             } catch (e) {
               alert(e)
@@ -108,101 +66,95 @@ const GeneralConfig: React.FC = () => {
         />
       )}
       <SettingCard>
-        <SettingItem title={t('settings.language')} divider>
+        <SettingItem title={t('settings.language')} modified={dirtyFields.has('language')} divider>
           <BaseSelect
             disableAnimation
+            isDisabled={saving}
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
             size="sm"
-            selectedKeys={[language]}
+            selectedKeys={[draft.language]}
             disallowEmptySelection={true}
             aria-label={t('settings.language')}
-            onSelectionChange={async (v) => {
+            onSelectionChange={(v) => {
               const newLang = Array.from(v)[0] as 'zh-CN' | 'en-US' | undefined
               if (!newLang) return
-              try {
-                await patchAppConfigIpc({ language: newLang })
-                await i18n.changeLanguage(newLang)
-              } catch (e) {
-                alert(e)
-              } finally {
-                await mutateAppConfig()
-              }
+              onFieldChange('language', newLang)
             }}
           >
             <SelectItem key="zh-CN">中文简体</SelectItem>
             <SelectItem key="en-US">English</SelectItem>
           </BaseSelect>
         </SettingItem>
-        <SettingItem title={t('settings.autoStart')} divider>
+        <SettingItem
+          title={t('settings.autoStart')}
+          modified={dirtyFields.has('autoStart')}
+          divider
+        >
           <Switch
             size="sm"
-            isSelected={enable}
-            isDisabled={togglingAutoStart}
-            onValueChange={async (v) => {
-              if (togglingAutoStart) return
-              setTogglingAutoStart(true)
-              try {
-                if (v) {
-                  await enableAutoRun()
-                } else {
-                  await disableAutoRun()
-                }
-              } catch (e) {
-                alert(e)
-              } finally {
-                await mutateEnable()
-                setTogglingAutoStart(false)
-              }
-            }}
+            isSelected={draft.autoStart}
+            isDisabled={saving}
+            onValueChange={(v) => onFieldChange('autoStart', v)}
           />
         </SettingItem>
-        <SettingItem title={t('settings.autoCheckUpdate')} divider>
+        <SettingItem
+          title={t('settings.autoCheckUpdate')}
+          modified={dirtyFields.has('autoCheckUpdate')}
+          divider
+        >
           <Switch
             size="sm"
-            isSelected={autoCheckUpdate}
-            onValueChange={(v) => {
-              patchAppConfig({ autoCheckUpdate: v })
-            }}
+            isDisabled={saving}
+            isSelected={draft.autoCheckUpdate}
+            onValueChange={(v) => onFieldChange('autoCheckUpdate', v)}
           />
         </SettingItem>
-        <SettingItem title={t('settings.silentStart')} divider>
+        <SettingItem
+          title={t('settings.silentStart')}
+          modified={dirtyFields.has('silentStart')}
+          divider
+        >
           <Switch
             size="sm"
-            isSelected={silentStart}
-            onValueChange={(v) => {
-              patchAppConfig({ silentStart: v })
-            }}
+            isDisabled={saving}
+            isSelected={draft.silentStart}
+            onValueChange={(v) => onFieldChange('silentStart', v)}
           />
         </SettingItem>
         {platform === 'win32' && (
           <SettingItem
             title={t('settings.disableHardwareAcceleration')}
             help={t('settings.disableHardwareAccelerationTooltip')}
+            modified={dirtyFields.has('disableHardwareAcceleration')}
             divider
           >
             <Switch
               size="sm"
+              isDisabled={saving}
               aria-label={t('settings.disableHardwareAcceleration')}
-              isSelected={appConfig?.disableHardwareAcceleration === true}
-              onValueChange={(value) => patchAppConfig({ disableHardwareAcceleration: value })}
+              isSelected={draft.disableHardwareAcceleration}
+              onValueChange={(v) => onFieldChange('disableHardwareAcceleration', v)}
             />
           </SettingItem>
         )}
         <SettingItem
           title={t('settings.releaseIdleWindow')}
           help={t('settings.releaseIdleWindowTooltip')}
+          modified={dirtyFields.has('releaseIdleWindow')}
           divider
         >
           <Switch
             size="sm"
             aria-label={t('settings.releaseIdleWindow')}
-            isDisabled={platform === 'darwin' && showTraffic}
+            isDisabled={saving || (platform === 'darwin' && draft.showTraffic)}
             isSelected={
-              releaseIdleWindow && !autoQuitWithoutCore && !(platform === 'darwin' && showTraffic)
+              draft.releaseIdleWindow &&
+              !draft.autoQuitWithoutCore &&
+              !(platform === 'darwin' && draft.showTraffic)
             }
             onValueChange={(v) =>
-              patchAppConfig({ releaseIdleWindow: v, autoQuitWithoutCore: false })
+              onPatchDraft({ releaseIdleWindow: v, autoQuitWithoutCore: false })
             }
           />
         </SettingItem>
@@ -210,64 +162,67 @@ const GeneralConfig: React.FC = () => {
           <SettingItem
             title={t('settings.nativeLightMode')}
             help={t('settings.nativeLightModeTooltip')}
+            modified={dirtyFields.has('nativeLightMode')}
             divider
           >
             <Switch
               size="sm"
+              isDisabled={saving}
               aria-label={t('settings.nativeLightMode')}
-              isSelected={appConfig?.nativeLightMode === true}
-              onValueChange={(value) => patchAppConfig({ nativeLightMode: value })}
+              isSelected={draft.nativeLightMode}
+              onValueChange={(v) => onFieldChange('nativeLightMode', v)}
             />
           </SettingItem>
         )}
-        {platform === 'win32' && appConfig?.nativeLightMode && (
+        {platform === 'win32' && draft.nativeLightMode && (
           <SettingItem
             title={t('settings.hideNativeTrayIcon')}
             help={t('settings.hideNativeTrayIconTooltip')}
+            modified={dirtyFields.has('hideNativeTrayIcon')}
             divider
           >
             <Switch
               size="sm"
+              isDisabled={saving}
               aria-label={t('settings.hideNativeTrayIcon')}
-              isSelected={hideNativeTrayIcon}
-              onValueChange={(value) => patchAppConfig({ hideNativeTrayIcon: value })}
+              isSelected={draft.hideNativeTrayIcon}
+              onValueChange={(v) => onFieldChange('hideNativeTrayIcon', v)}
             />
           </SettingItem>
         )}
         <SettingItem
           title={t('settings.autoQuitWithoutCore')}
           help={t('settings.autoQuitWithoutCoreTooltip')}
+          modified={dirtyFields.has('autoQuitWithoutCore')}
           divider
         >
           <Switch
             size="sm"
-            isSelected={autoQuitWithoutCore}
-            onValueChange={(v) => {
-              patchAppConfig({ autoQuitWithoutCore: v, releaseIdleWindow: false })
-            }}
+            isDisabled={saving}
+            isSelected={draft.autoQuitWithoutCore}
+            onValueChange={(v) =>
+              onPatchDraft({ autoQuitWithoutCore: v, releaseIdleWindow: false })
+            }
           />
         </SettingItem>
-        {autoQuitWithoutCore && (
-          <SettingItem title={t('settings.autoQuitWithoutCoreDelay')} divider>
+        {draft.autoQuitWithoutCore && (
+          <SettingItem
+            title={t('settings.autoQuitWithoutCoreDelay')}
+            modified={dirtyFields.has('autoQuitWithoutCoreDelay')}
+            divider
+          >
             <Input
               size="sm"
               className="w-[100px]"
               type="text"
               inputMode="numeric"
+              isInvalid={invalidFields.has('autoQuitWithoutCoreDelay')}
               aria-label={t('settings.autoQuitWithoutCoreDelay')}
               endContent={t('common.seconds')}
-              value={delayDraft ?? String(lightDelaySeconds(autoQuitWithoutCoreDelay))}
+              value={draft.autoQuitWithoutCoreDelay}
               onValueChange={(value) => {
-                if (/^\d*$/.test(value)) setDelayDraft(value)
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') event.currentTarget.blur()
-              }}
-              onBlur={(event) => {
-                const delay = lightDelaySeconds(Number(event.currentTarget.value))
-                setDelayDraft(undefined)
-                if (delay !== autoQuitWithoutCoreDelay) {
-                  void patchAppConfig({ autoQuitWithoutCoreDelay: delay })
+                if (/^\d*$/.test(value)) {
+                  onFieldChange('autoQuitWithoutCoreDelay', value)
                 }
               }}
             />
@@ -275,7 +230,8 @@ const GeneralConfig: React.FC = () => {
         )}
         <SettingItem
           title={t('settings.envType')}
-          actions={envType.map((type) => (
+          modified={dirtyFields.has('envType')}
+          actions={draft.envType.map((type) => (
             <Button
               key={type}
               title={type}
@@ -291,21 +247,16 @@ const GeneralConfig: React.FC = () => {
         >
           <BaseSelect
             disableAnimation
+            isDisabled={saving}
             classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
             className="w-[150px]"
             size="sm"
             selectionMode="multiple"
-            selectedKeys={new Set(envType)}
+            selectedKeys={new Set(draft.envType)}
             aria-label={t('settings.envType')}
             disallowEmptySelection={true}
-            onSelectionChange={async (v) => {
-              try {
-                await patchAppConfig({
-                  envType: Array.from(v) as ('bash' | 'cmd' | 'powershell')[]
-                })
-              } catch (e) {
-                alert(e)
-              }
+            onSelectionChange={(v) => {
+              onFieldChange('envType', normalizeEnvType(Array.from(v) as EnvTypeOption[]))
             }}
           >
             <SelectItem key="bash">Bash</SelectItem>
@@ -313,130 +264,121 @@ const GeneralConfig: React.FC = () => {
             <SelectItem key="powershell">PowerShell</SelectItem>
           </BaseSelect>
         </SettingItem>
-        <SettingItem title={t('settings.showFloatingWindow')} divider>
+        <SettingItem
+          title={t('settings.showFloatingWindow')}
+          modified={dirtyFields.has('showFloatingWindow')}
+          divider
+        >
           <Switch
             size="sm"
-            isDisabled={uiShellBusy}
-            isSelected={showFloating}
+            isDisabled={saving}
+            isSelected={draft.showFloatingWindow}
             onValueChange={(v) => {
-              enqueueUiShellAction(async () => {
-                await patchAppConfigIpc({ showFloatingWindow: v })
-                if (v) {
-                  await showFloatingWindow()
-                } else {
-                  await closeFloatingWindow()
-                }
-              })
+              if (v) {
+                onFieldChange('showFloatingWindow', true)
+              } else {
+                onPatchDraft({ showFloatingWindow: false, disableTray: false })
+              }
             }}
           />
         </SettingItem>
 
-        {showFloating && (
+        {draft.showFloatingWindow && (
           <>
-            <SettingItem title={t('settings.spinFloatingIcon')} divider>
+            <SettingItem
+              title={t('settings.spinFloatingIcon')}
+              modified={dirtyFields.has('spinFloatingIcon')}
+              divider
+            >
               <Switch
                 size="sm"
-                isDisabled={uiShellBusy}
-                isSelected={spinFloatingIcon}
-                onValueChange={(v) => {
-                  enqueueUiShellAction(async () => {
-                    await patchAppConfigIpc({ spinFloatingIcon: v })
-                    window.electron.ipcRenderer.send('updateFloatingWindow')
-                  })
-                }}
+                isDisabled={saving}
+                isSelected={draft.spinFloatingIcon}
+                onValueChange={(v) => onFieldChange('spinFloatingIcon', v)}
               />
             </SettingItem>
-            <SettingItem title={t('settings.disableTray')} divider>
+            <SettingItem
+              title={t('settings.disableTray')}
+              modified={dirtyFields.has('disableTray')}
+              divider
+            >
               <Switch
                 size="sm"
-                isDisabled={uiShellBusy}
-                isSelected={disableTray}
-                onValueChange={(v) => {
-                  enqueueUiShellAction(async () => {
-                    await patchAppConfigIpc({ disableTray: v })
-                    if (v) {
-                      await closeTrayIcon()
-                    } else {
-                      await showTrayIcon()
-                    }
-                  })
-                }}
+                isDisabled={saving}
+                isSelected={draft.disableTray}
+                onValueChange={(v) => onFieldChange('disableTray', v)}
               />
             </SettingItem>
           </>
         )}
         {platform !== 'linux' && (
           <>
-            <SettingItem title={t('settings.proxyInTray')} divider>
+            <SettingItem
+              title={t('settings.proxyInTray')}
+              modified={dirtyFields.has('proxyInTray')}
+              divider
+            >
               <Switch
                 size="sm"
-                isSelected={proxyInTray}
-                onValueChange={async (v) => {
-                  await patchAppConfig({ proxyInTray: v })
-                }}
+                isDisabled={saving}
+                isSelected={draft.proxyInTray}
+                onValueChange={(v) => onFieldChange('proxyInTray', v)}
               />
             </SettingItem>
             <SettingItem
               title={t('settings.showTraffic', {
                 context: platform === 'win32' ? 'windows' : 'mac'
               })}
+              modified={dirtyFields.has('showTraffic')}
               divider
             >
               <Switch
                 size="sm"
-                isDisabled={uiShellBusy}
-                isSelected={showTraffic}
-                onValueChange={(v) => {
-                  enqueueUiShellAction(async () => {
-                    await patchAppConfigIpc({ showTraffic: v })
-                    await startMonitor()
-                  })
-                }}
+                isDisabled={saving}
+                isSelected={draft.showTraffic}
+                onValueChange={(v) => onFieldChange('showTraffic', v)}
               />
             </SettingItem>
           </>
         )}
         {platform === 'darwin' && (
-          <>
-            <SettingItem title={t('settings.showDockIcon')} divider>
-              <Switch
-                size="sm"
-                isSelected={useDockIcon}
-                onValueChange={async (v) => {
-                  await patchAppConfig({ useDockIcon: v })
-                }}
-              />
-            </SettingItem>
-          </>
+          <SettingItem
+            title={t('settings.showDockIcon')}
+            modified={dirtyFields.has('useDockIcon')}
+            divider
+          >
+            <Switch
+              size="sm"
+              isDisabled={saving}
+              isSelected={draft.useDockIcon}
+              onValueChange={(v) => onFieldChange('useDockIcon', v)}
+            />
+          </SettingItem>
         )}
 
-        <SettingItem title={t('settings.useWindowFrame')} divider>
+        <SettingItem
+          title={t('settings.useWindowFrame')}
+          modified={dirtyFields.has('useWindowFrame')}
+          divider
+        >
           <Switch
             size="sm"
-            isSelected={useWindowFrame}
-            isDisabled={isRelaunching}
-            onValueChange={async (v) => {
-              if (isRelaunching) return
-              setIsRelaunching(true)
-              try {
-                await patchAppConfigIpc({ useWindowFrame: v })
-                await relaunchApp()
-              } catch (e) {
-                await mutateAppConfig()
-                alert(e)
-                setIsRelaunching(false)
-              }
-            }}
+            isSelected={draft.useWindowFrame}
+            isDisabled={saving}
+            onValueChange={(v) => onFieldChange('useWindowFrame', v)}
           />
         </SettingItem>
-        <SettingItem title={t('settings.backgroundColor')} divider>
+        <SettingItem
+          title={t('settings.backgroundColor')}
+          modified={dirtyFields.has('appTheme')}
+          divider
+        >
           <Tabs
             size="sm"
             color="primary"
-            selectedKey={appTheme}
+            selectedKey={draft.appTheme}
             onSelectionChange={(key) => {
-              setTheme(key.toString())
-              patchAppConfig({ appTheme: key as AppTheme })
+              onFieldChange('appTheme', key as AppTheme)
             }}
           >
             <Tab key="system" title={t('settings.backgroundAuto')} />
@@ -446,6 +388,7 @@ const GeneralConfig: React.FC = () => {
         </SettingItem>
         <SettingItem
           title={t('settings.theme')}
+          modified={dirtyFields.has('customTheme')}
           actions={
             <>
               <Button
@@ -491,7 +434,7 @@ const GeneralConfig: React.FC = () => {
                 isIconOnly
                 title={t('settings.editTheme')}
                 variant="light"
-                onPress={async () => {
+                onPress={() => {
                   setOpenCSSEditor(true)
                 }}
               >
@@ -503,17 +446,16 @@ const GeneralConfig: React.FC = () => {
           {customThemes && (
             <BaseSelect
               disableAnimation
+              isDisabled={saving}
               classNames={{ trigger: 'data-[hover=true]:bg-default-200' }}
               className="w-[60%]"
               size="sm"
-              selectedKeys={new Set([customTheme])}
+              selectedKeys={new Set([draft.customTheme])}
               aria-label={t('settings.selectTheme')}
               disallowEmptySelection={true}
-              onSelectionChange={async (v) => {
-                try {
-                  await patchAppConfig({ customTheme: v.currentKey as string })
-                } catch (e) {
-                  alert(e)
+              onSelectionChange={(v) => {
+                if (v.currentKey) {
+                  onFieldChange('customTheme', v.currentKey as string)
                 }
               }}
             >

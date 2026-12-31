@@ -1,11 +1,11 @@
+import { Radio, RadioGroup } from '@heroui/react'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
-import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { Radio, RadioGroup } from '@heroui/react'
-import { useTranslation } from 'react-i18next'
+import { SettingsDraft, SIDER_STATUS_KEYS, SiderStatusKey } from '@renderer/utils/settings-draft'
 import type { FC } from 'react'
+import { useTranslation } from 'react-i18next'
 
-const titleMap: Record<string, string> = {
+const titleMap: Record<SiderStatusKey, string> = {
   sysproxyCardStatus: 'sider.cards.systemProxy',
   tunCardStatus: 'sider.cards.tun',
   profileCardStatus: 'sider.cards.profiles',
@@ -21,42 +21,34 @@ const titleMap: Record<string, string> = {
   substoreCardStatus: 'sider.cards.substore'
 }
 
-const sizeMap: Record<string, string> = {
+const sizeMap: Record<CardStatus, string> = {
   'col-span-2': 'sider.size.large',
   'col-span-1': 'sider.size.small',
   hidden: 'sider.size.hidden'
 }
 
-const SiderConfig: FC = () => {
-  const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+interface Props {
+  draft: SettingsDraft
+  dirtyFields: ReadonlySet<keyof SettingsDraft>
+  saving: boolean
+  onFieldChange: <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => void
+}
 
-  const cardStatus = {
-    sysproxyCardStatus: appConfig?.sysproxyCardStatus || 'col-span-1',
-    tunCardStatus: appConfig?.tunCardStatus || 'col-span-1',
-    profileCardStatus: appConfig?.profileCardStatus || 'col-span-2',
-    proxyCardStatus: appConfig?.proxyCardStatus || 'col-span-2',
-    ruleCardStatus: appConfig?.ruleCardStatus || 'col-span-1',
-    resourceCardStatus: appConfig?.resourceCardStatus || 'col-span-1',
-    overrideCardStatus: appConfig?.overrideCardStatus || 'col-span-1',
-    connectionCardStatus: appConfig?.connectionCardStatus || 'col-span-2',
-    mihomoCoreCardStatus: appConfig?.mihomoCoreCardStatus || 'col-span-2',
-    dnsCardStatus: appConfig?.dnsCardStatus || 'col-span-1',
-    sniffCardStatus: appConfig?.sniffCardStatus || 'col-span-1',
-    logCardStatus: appConfig?.logCardStatus || 'col-span-1',
-    substoreCardStatus: appConfig?.substoreCardStatus || 'col-span-1'
-  }
+const SiderConfig: FC<Props> = ({ draft, dirtyFields, saving, onFieldChange }) => {
+  const { t } = useTranslation()
+  const cardModified = SIDER_STATUS_KEYS.some((key) => dirtyFields.has(key))
 
   return (
-    <SettingCard title={t('sider.title')}>
-      {Object.entries(cardStatus).map(([key, value]) => (
-        <SettingItem key={key} title={t(titleMap[key])}>
+    <SettingCard title={t('sider.title')} modified={cardModified}>
+      {SIDER_STATUS_KEYS.map((key) => (
+        <SettingItem key={key} title={t(titleMap[key])} modified={dirtyFields.has(key)}>
           <RadioGroup
             orientation="horizontal"
-            value={value}
+            isDisabled={saving}
+            value={draft[key]}
             onValueChange={(v: string) => {
               if (v === 'col-span-1' || v === 'col-span-2' || v === 'hidden') {
-                patchAppConfig({ [key]: v })
+                onFieldChange(key, v)
               }
             }}
           >

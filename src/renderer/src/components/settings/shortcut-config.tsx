@@ -1,13 +1,12 @@
-import { Button, Input } from '@heroui/react'
+import { Input } from '@heroui/react'
+import { platform } from '@renderer/utils/init'
+import { SettingsDraft, SHORTCUT_KEYS, ShortcutKey } from '@renderer/utils/settings-draft'
+import React, { KeyboardEvent } from 'react'
+import { useTranslation } from 'react-i18next'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
-import { useAppConfig } from '@renderer/hooks/use-app-config'
-import React, { KeyboardEvent, useEffect, useState } from 'react'
-import { platform } from '@renderer/utils/init'
-import { registerShortcut } from '@renderer/utils/ipc'
-import { useTranslation } from 'react-i18next'
 
-const keyMap = {
+const keyMap: Record<string, string> = {
   Backquote: '`',
   Backslash: '\\',
   BracketLeft: '[',
@@ -40,212 +39,127 @@ const keyMap = {
   Suspend: 'Suspend'
 }
 
-const ShortcutConfig: React.FC = () => {
+const SHORTCUT_ITEMS: { key: ShortcutKey; label: string }[] = [
+  { key: 'showWindowShortcut', label: 'shortcuts.toggleWindow' },
+  { key: 'showFloatingWindowShortcut', label: 'shortcuts.toggleFloatingWindow' },
+  { key: 'triggerSysProxyShortcut', label: 'shortcuts.toggleSystemProxy' },
+  { key: 'triggerTunShortcut', label: 'shortcuts.toggleTun' },
+  { key: 'ruleModeShortcut', label: 'shortcuts.toggleRuleMode' },
+  { key: 'globalModeShortcut', label: 'shortcuts.toggleGlobalMode' },
+  { key: 'directModeShortcut', label: 'shortcuts.toggleDirectMode' },
+  { key: 'quitWithoutCoreShortcut', label: 'shortcuts.toggleLightMode' },
+  { key: 'restartAppShortcut', label: 'shortcuts.restartApp' }
+]
+
+interface Props {
+  draft: SettingsDraft
+  dirtyFields: ReadonlySet<keyof SettingsDraft>
+  invalidFields: ReadonlySet<keyof SettingsDraft>
+  saving: boolean
+  onFieldChange: <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => void
+}
+
+const ShortcutConfig: React.FC<Props> = ({
+  draft,
+  dirtyFields,
+  invalidFields,
+  saving,
+  onFieldChange
+}) => {
   const { t } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
-  const {
-    showWindowShortcut = '',
-    showFloatingWindowShortcut = '',
-    triggerSysProxyShortcut = '',
-    triggerTunShortcut = '',
-    ruleModeShortcut = '',
-    globalModeShortcut = '',
-    directModeShortcut = '',
-    quitWithoutCoreShortcut = '',
-    restartAppShortcut = ''
-  } = appConfig || {}
+  const cardModified = SHORTCUT_KEYS.some((k) => dirtyFields.has(k))
 
   return (
-    <SettingCard title={t('shortcuts.title')}>
-      <SettingItem title={t('shortcuts.toggleWindow')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={showWindowShortcut}
-            patchAppConfig={patchAppConfig}
-            action="showWindowShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleFloatingWindow')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={showFloatingWindowShortcut}
-            patchAppConfig={patchAppConfig}
-            action="showFloatingWindowShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleSystemProxy')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={triggerSysProxyShortcut}
-            patchAppConfig={patchAppConfig}
-            action="triggerSysProxyShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleTun')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={triggerTunShortcut}
-            patchAppConfig={patchAppConfig}
-            action="triggerTunShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleRuleMode')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={ruleModeShortcut}
-            patchAppConfig={patchAppConfig}
-            action="ruleModeShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleGlobalMode')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={globalModeShortcut}
-            patchAppConfig={patchAppConfig}
-            action="globalModeShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleDirectMode')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={directModeShortcut}
-            patchAppConfig={patchAppConfig}
-            action="directModeShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.toggleLightMode')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={quitWithoutCoreShortcut}
-            patchAppConfig={patchAppConfig}
-            action="quitWithoutCoreShortcut"
-          />
-        </div>
-      </SettingItem>
-      <SettingItem title={t('shortcuts.restartApp')}>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={restartAppShortcut}
-            patchAppConfig={patchAppConfig}
-            action="restartAppShortcut"
-          />
-        </div>
-      </SettingItem>
+    <SettingCard title={t('shortcuts.title')} modified={cardModified}>
+      {SHORTCUT_ITEMS.map((item, idx) => (
+        <SettingItem
+          key={item.key}
+          title={t(item.label)}
+          modified={dirtyFields.has(item.key)}
+          divider={idx < SHORTCUT_ITEMS.length - 1}
+        >
+          <div className="flex justify-end w-[60%]">
+            <ShortcutInput
+              value={draft[item.key]}
+              isDisabled={saving}
+              isInvalid={invalidFields.has(item.key)}
+              onChange={(next) => onFieldChange(item.key, next)}
+            />
+          </div>
+        </SettingItem>
+      ))}
     </SettingCard>
   )
 }
 
 const ShortcutInput: React.FC<{
   value: string
-  action: string
-  patchAppConfig: (value: Partial<IAppConfig>) => Promise<void>
-}> = (props) => {
+  isDisabled: boolean
+  isInvalid: boolean
+  onChange: (value: string) => void
+}> = ({ value, isDisabled, isInvalid, onChange }) => {
   const { t } = useTranslation()
-  const { value, action, patchAppConfig } = props
-  const [inputValue, setInputValue] = useState(value)
-  const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    setInputValue(value)
-  }, [value])
-
-  const parseShortcut = (
-    event: KeyboardEvent,
-    setKey: { (value: React.SetStateAction<string>): void; (arg0: string): void }
-  ): void => {
+  const parseShortcut = (event: KeyboardEvent): void => {
     event.preventDefault()
+    event.stopPropagation()
     let code = event.code
     const key = event.key
     if (code === 'Backspace') {
-      setKey('')
-    } else {
-      let newValue = ''
-      if (event.ctrlKey) {
-        newValue = 'Ctrl'
-      }
-      if (event.shiftKey) {
-        newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Shift`
-      }
-      if (event.metaKey) {
-        newValue = `${newValue}${newValue.length > 0 ? '+' : ''}${platform === 'darwin' ? 'Command' : 'Super'}`
-      }
-      if (event.altKey) {
-        newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Alt`
-      }
-      if (code.startsWith('Key')) {
-        code = code.substring(3)
-      } else if (code.startsWith('Digit')) {
-        code = code.substring(5)
-      } else if (code.startsWith('Arrow')) {
-        code = code.substring(5)
-      } else if (key.startsWith('Arrow')) {
-        code = key.substring(5)
-      } else if (code.startsWith('Intl')) {
-        code = code.substring(4)
-      } else if (code.startsWith('Numpad')) {
-        if (key.length === 1) {
-          code = 'Num' + code.substring(6)
-        } else {
-          code = key
-        }
-      } else if (/F\d+/.test(code)) {
-        // f1-f12
-      } else if (keyMap[code] !== undefined) {
-        code = keyMap[code]
-      } else {
-        code = ''
-      }
-      setKey(`${newValue}${newValue.length > 0 && code.length > 0 ? '+' : ''}${code}`)
+      onChange('')
+      return
     }
+    let newValue = ''
+    if (event.ctrlKey) {
+      newValue = 'Ctrl'
+    }
+    if (event.shiftKey) {
+      newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Shift`
+    }
+    if (event.metaKey) {
+      newValue = `${newValue}${newValue.length > 0 ? '+' : ''}${platform === 'darwin' ? 'Command' : 'Super'}`
+    }
+    if (event.altKey) {
+      newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Alt`
+    }
+    if (code.startsWith('Key')) {
+      code = code.substring(3)
+    } else if (code.startsWith('Digit')) {
+      code = code.substring(5)
+    } else if (code.startsWith('Arrow')) {
+      code = code.substring(5)
+    } else if (key.startsWith('Arrow')) {
+      code = key.substring(5)
+    } else if (code.startsWith('Intl')) {
+      code = code.substring(4)
+    } else if (code.startsWith('Numpad')) {
+      if (key.length === 1) {
+        code = 'Num' + code.substring(6)
+      } else {
+        code = key
+      }
+    } else if (/F\d+/.test(code)) {
+      // f1-f12
+    } else if (keyMap[code] !== undefined) {
+      code = keyMap[code]
+    } else {
+      code = ''
+    }
+    onChange(`${newValue}${newValue.length > 0 && code.length > 0 ? '+' : ''}${code}`)
   }
+
   return (
-    <>
-      {inputValue !== value && (
-        <Button
-          color="primary"
-          className="mr-2"
-          size="sm"
-          isLoading={saving}
-          isDisabled={saving}
-          onPress={async () => {
-            if (saving) return
-            setSaving(true)
-            try {
-              if (await registerShortcut(value, inputValue, action)) {
-                await patchAppConfig({ [action]: inputValue })
-                window.electron.ipcRenderer.send('updateTrayMenu')
-              } else {
-                alert(t('common.error.shortcutRegistrationFailed'))
-              }
-            } catch (e) {
-              alert(t('common.error.shortcutRegistrationFailedWithError', { error: e }))
-            } finally {
-              setSaving(false)
-            }
-          }}
-        >
-          {t('common.confirm')}
-        </Button>
-      )}
-      <Input
-        placeholder={t('shortcuts.input.placeholder')}
-        isDisabled={saving}
-        onKeyDown={(e: KeyboardEvent): void => {
-          parseShortcut(e, setInputValue)
-        }}
-        size="sm"
-        onClear={() => setInputValue('')}
-        value={inputValue}
-        className="w-[calc(100%-72px)] pr-0"
-      />
-    </>
+    <Input
+      placeholder={t('shortcuts.input.placeholder')}
+      isDisabled={isDisabled}
+      isInvalid={isInvalid}
+      onKeyDown={parseShortcut}
+      size="sm"
+      isClearable
+      onClear={() => onChange('')}
+      value={value}
+      className="w-full pr-0"
+    />
   )
 }
 
