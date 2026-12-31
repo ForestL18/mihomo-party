@@ -2,6 +2,7 @@ import { Input, Switch } from '@heroui/react'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { SettingsDraft } from '@renderer/utils/settings-draft'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -124,7 +125,7 @@ const SubStoreConfig: React.FC<Props> = ({
                 <Input
                   size="sm"
                   className="w-[60%]"
-                  isInvalid={invalidFields.has('subStoreBackendSyncCron')}
+                  {...invalidInputProps(invalidFields.has('subStoreBackendSyncCron'))}
                   value={draft.subStoreBackendSyncCron}
                   placeholder={t('substore.sync.placeholder')}
                   onValueChange={(v: string) => onFieldChange('subStoreBackendSyncCron', v)}
@@ -138,7 +139,7 @@ const SubStoreConfig: React.FC<Props> = ({
                 <Input
                   size="sm"
                   className="w-[60%]"
-                  isInvalid={invalidFields.has('subStoreBackendDownloadCron')}
+                  {...invalidInputProps(invalidFields.has('subStoreBackendDownloadCron'))}
                   value={draft.subStoreBackendDownloadCron}
                   placeholder={t('substore.restore.placeholder')}
                   onValueChange={(v: string) => onFieldChange('subStoreBackendDownloadCron', v)}
@@ -151,7 +152,7 @@ const SubStoreConfig: React.FC<Props> = ({
                 <Input
                   size="sm"
                   className="w-[60%]"
-                  isInvalid={invalidFields.has('subStoreBackendUploadCron')}
+                  {...invalidInputProps(invalidFields.has('subStoreBackendUploadCron'))}
                   value={draft.subStoreBackendUploadCron}
                   placeholder={t('substore.backup.placeholder')}
                   onValueChange={(v: string) => onFieldChange('subStoreBackendUploadCron', v)}

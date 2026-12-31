@@ -2,6 +2,7 @@ import { Button, Input, Switch, Tab, Tabs } from '@heroui/react'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
 import { mihomoUpgradeGeo } from '@renderer/utils/ipc'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import React, { useState } from 'react'
 import { IoMdRefresh } from 'react-icons/io'
 import { useTranslation } from 'react-i18next'
@@ -146,7 +147,7 @@ const GeoData: React.FC<Props> = ({
             size="sm"
             type="number"
             min={1}
-            isInvalid={intervalInvalid}
+            {...invalidInputProps(intervalInvalid)}
             className="w-[100px]"
             value={draft.geoUpdateInterval}
             onValueChange={(v) => onFieldChange('geoUpdateInterval', v)}

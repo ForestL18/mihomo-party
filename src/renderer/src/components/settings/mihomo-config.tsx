@@ -1,5 +1,6 @@
 import { Button, Input, SelectItem, Switch } from '@heroui/react'
 import { platform } from '@renderer/utils/init'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import { getGistUrl } from '@renderer/utils/ipc'
 import { SettingsDraft } from '@renderer/utils/settings-draft'
 import React from 'react'
@@ -89,7 +90,7 @@ const MihomoConfig: React.FC<Props> = ({
           type="number"
           size="sm"
           className="w-[60%]"
-          isInvalid={invalidFields.has('delayTestConcurrency')}
+          {...invalidInputProps(invalidFields.has('delayTestConcurrency'))}
           value={draft.delayTestConcurrency}
           placeholder={t('mihomo.delayTest.concurrencyPlaceholder')}
           onValueChange={(v) => onFieldChange('delayTestConcurrency', v)}
@@ -104,7 +105,7 @@ const MihomoConfig: React.FC<Props> = ({
           type="number"
           size="sm"
           className="w-[60%]"
-          isInvalid={invalidFields.has('delayTestTimeout')}
+          {...invalidInputProps(invalidFields.has('delayTestTimeout'))}
           value={draft.delayTestTimeout}
           placeholder={t('mihomo.delayTest.timeoutPlaceholder')}
           onValueChange={(v) => onFieldChange('delayTestTimeout', v)}

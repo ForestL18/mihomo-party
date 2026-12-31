@@ -86,7 +86,7 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
     <div
       data-keep-window={Boolean(props.keepWindow || hasPendingSave) || undefined}
       ref={contentRef}
-      className="relative w-full h-full"
+      className="relative w-full h-full overflow-hidden"
     >
       <div className="sticky top-0 z-40 h-[49px] w-full bg-background">
         <div className="app-drag p-2 flex justify-between h-[48px]">
@@ -118,8 +118,9 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
         <Divider />
       </div>
       <div
+        style={saveBar ? { scrollbarGutter: 'stable' } : undefined}
         className={`content h-[calc(100vh-49px)] overflow-y-auto custom-scrollbar ${
-          hasPendingSave ? 'pb-20' : ''
+          saveBar ? 'pb-20' : ''
         }`}
       >
         {props.children}

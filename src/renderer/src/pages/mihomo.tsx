@@ -7,6 +7,7 @@ import InterfaceModal from '@renderer/components/mihomo/interface-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useFormDraft } from '@renderer/hooks/use-form-draft'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import {
   buildMihomoServerState,
   planMihomoSave,
@@ -163,7 +164,7 @@ const Mihomo: React.FC = () => {
               size="sm"
               type="number"
               className="w-[100px]"
-              isInvalid={validation.invalidFields.has('mixedPort')}
+              {...invalidInputProps(validation.invalidFields.has('mixedPort'))}
               value={draft.mixedPort}
               max={65535}
               min={0}
@@ -179,7 +180,7 @@ const Mihomo: React.FC = () => {
               size="sm"
               type="number"
               className="w-[100px]"
-              isInvalid={validation.invalidFields.has('socksPort')}
+              {...invalidInputProps(validation.invalidFields.has('socksPort'))}
               value={draft.socksPort}
               max={65535}
               min={0}
@@ -191,7 +192,7 @@ const Mihomo: React.FC = () => {
               size="sm"
               type="number"
               className="w-[100px]"
-              isInvalid={validation.invalidFields.has('httpPort')}
+              {...invalidInputProps(validation.invalidFields.has('httpPort'))}
               value={draft.httpPort}
               max={65535}
               min={0}
@@ -208,7 +209,7 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 type="number"
                 className="w-[100px]"
-                isInvalid={validation.invalidFields.has('redirPort')}
+                {...invalidInputProps(validation.invalidFields.has('redirPort'))}
                 value={draft.redirPort}
                 max={65535}
                 min={0}
@@ -222,7 +223,7 @@ const Mihomo: React.FC = () => {
                 size="sm"
                 type="number"
                 className="w-[100px]"
-                isInvalid={validation.invalidFields.has('tproxyPort')}
+                {...invalidInputProps(validation.invalidFields.has('tproxyPort'))}
                 value={draft.tproxyPort}
                 max={65535}
                 min={0}
@@ -627,7 +628,7 @@ const Mihomo: React.FC = () => {
               size="sm"
               type="number"
               min={1}
-              isInvalid={validation.invalidFields.has('maxLogDays')}
+              {...invalidInputProps(validation.invalidFields.has('maxLogDays'))}
               className="w-[100px]"
               value={draft.maxLogDays}
               onValueChange={(v) => setField('maxLogDays', v)}

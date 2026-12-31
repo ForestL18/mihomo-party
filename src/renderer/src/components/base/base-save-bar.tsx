@@ -36,8 +36,8 @@ const BaseSaveBar: React.FC<Props> = ({ saveBar }) => {
       lastShakeCountRef.current = shakeCount
       if (showSaveBar) {
         void controls.start({
-          x: [0, -10, 10, -7, 7, -3, 3, 0],
-          transition: { duration: 0.4 }
+          scale: [1, 1.028, 1],
+          transition: { duration: 0.36, ease: [0.22, 1, 0.36, 1] }
         })
       }
     }
@@ -49,33 +49,44 @@ const BaseSaveBar: React.FC<Props> = ({ saveBar }) => {
       ? t('common.unsavedChangesReminder')
       : t('common.unsavedChanges', { count: saveBar?.dirtyCount ?? 1 })
 
+  const surfaceAlertClass = shakeActive
+    ? 'border-warning/70 ring-2 ring-warning/35 shadow-[0_8px_28px_-4px_hsl(var(--heroui-warning)/0.28)]'
+    : hasValidationError
+      ? 'border-warning/60 ring-1 ring-warning/25 shadow-lg'
+      : 'border-divider shadow-lg'
+
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3">
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
       <AnimatePresence mode="wait">
         {showSaveBar && saveBar ? (
           <motion.div
             key="save-bar"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            transition={{ duration: 0.18 }}
+            initial={{ opacity: 0, y: 8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
             className="w-[min(100%,540px)]"
           >
             <motion.div
               animate={controls}
-              className={`pointer-events-auto flex items-center justify-between gap-3 w-full px-4 py-2 rounded-xl backdrop-blur-md shadow-lg border transition-colors ${
-                isAlert
-                  ? 'bg-danger-50/95 dark:bg-danger-950/90 border-danger'
-                  : 'bg-content1/95 border-divider'
-              }`}
+              className={`pointer-events-auto flex items-center justify-between gap-3 w-full px-4 py-2 rounded-xl bg-content1/95 backdrop-blur-md border transition-all duration-200 ${surfaceAlertClass}`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${isAlert ? 'bg-danger' : 'bg-primary'}`}
-                />
+                <span className="relative flex h-2 w-2 shrink-0">
+                  {shakeActive && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-warning opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex h-2 w-2 rounded-full ${
+                      isAlert ? 'bg-warning' : 'bg-primary'
+                    }`}
+                  />
+                </span>
                 <span
                   className={`text-sm truncate ${
-                    isAlert ? 'text-danger font-medium' : 'text-foreground'
+                    isAlert
+                      ? 'text-warning-600 dark:text-warning-400 font-medium'
+                      : 'text-foreground'
                   }`}
                 >
                   {message}
@@ -107,10 +118,10 @@ const BaseSaveBar: React.FC<Props> = ({ saveBar }) => {
         ) : toastMessage ? (
           <motion.div
             key="saved-toast"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            transition={{ duration: 0.16 }}
+            initial={{ opacity: 0, y: 8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
             className="pointer-events-none flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-content1/95 backdrop-blur-md border border-success/40 shadow-md text-sm text-success-600 dark:text-success-400"
           >
             <MdCheckCircle className="text-base shrink-0" />

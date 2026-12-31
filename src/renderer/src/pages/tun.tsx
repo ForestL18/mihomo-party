@@ -6,6 +6,7 @@ import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useFormDraft } from '@renderer/hooks/use-form-draft'
 import { parsePositiveIntInput } from '@renderer/utils/draft'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import { platform } from '@renderer/utils/init'
 import {
   manualGrantCorePermition,
@@ -335,7 +336,7 @@ const Tun: React.FC = () => {
             size="sm"
             type="number"
             min={1}
-            isInvalid={!mtuValid}
+            {...invalidInputProps(!mtuValid)}
             className="w-[100px]"
             value={draft.mtu}
             onValueChange={(v) => {

@@ -1,5 +1,6 @@
 import { Input } from '@heroui/react'
 import { platform } from '@renderer/utils/init'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import { SettingsDraft, SHORTCUT_KEYS, ShortcutKey } from '@renderer/utils/settings-draft'
 import React, { KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -152,7 +153,7 @@ const ShortcutInput: React.FC<{
     <Input
       placeholder={t('shortcuts.input.placeholder')}
       isDisabled={isDisabled}
-      isInvalid={isInvalid}
+      {...invalidInputProps(isInvalid)}
       onKeyDown={parseShortcut}
       size="sm"
       isClearable

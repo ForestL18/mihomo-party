@@ -471,7 +471,7 @@ const AppLayout: React.FC = () => {
       <Divider orientation="vertical" />
       <div
         style={{ width: `calc(100% - ${siderWidthValue + 1}px)` }}
-        className="main grow h-full overflow-y-auto"
+        className="main grow h-full overflow-hidden"
       >
         <Suspense fallback={null}>
           <Outlet />

@@ -1,5 +1,6 @@
 import { Button, Input, SelectItem, Switch, Tab, Tabs } from '@heroui/react'
 import { platform } from '@renderer/utils/init'
+import { invalidInputProps } from '@renderer/utils/form-style'
 import {
   applyTheme,
   copyEnv,
@@ -216,7 +217,7 @@ const GeneralConfig: React.FC<Props> = ({
               className="w-[100px]"
               type="text"
               inputMode="numeric"
-              isInvalid={invalidFields.has('autoQuitWithoutCoreDelay')}
+              {...invalidInputProps(invalidFields.has('autoQuitWithoutCoreDelay'))}
               aria-label={t('settings.autoQuitWithoutCoreDelay')}
               endContent={t('common.seconds')}
               value={draft.autoQuitWithoutCoreDelay}
