@@ -5,6 +5,7 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useFormDraft } from '@renderer/hooks/use-form-draft'
 import { deepEqual } from '@renderer/utils/draft'
+import { MODIFIED_INDICATOR_CLASS } from '@renderer/utils/form-style'
 import { patchControledAndRestart } from '@renderer/utils/ipc'
 import React, { ReactNode, useMemo } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
@@ -278,20 +279,14 @@ const Sniffer: React.FC = () => {
           />
         </SettingItem>
         <div className="flex flex-col items-stretch">
-          <h3
-            className={dirtyFields.has('skipDomain') ? 'border-l-2 border-primary pl-2 -ml-2' : ''}
-          >
+          <h3 className={dirtyFields.has('skipDomain') ? MODIFIED_INDICATOR_CLASS : ''}>
             {t('sniffer.skipDomain.title')}
           </h3>
           {renderListInputs('skipDomain', t('sniffer.skipDomain.placeholder'))}
         </div>
         <Divider className="my-2" />
         <div className="flex flex-col items-stretch">
-          <h3
-            className={`mb-2 ${
-              dirtyFields.has('forceDomain') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-            }`}
-          >
+          <h3 className={`mb-2 ${dirtyFields.has('forceDomain') ? MODIFIED_INDICATOR_CLASS : ''}`}>
             {t('sniffer.forceDomain.title')}
           </h3>
           {renderListInputs('forceDomain', t('sniffer.forceDomain.placeholder'))}
@@ -299,9 +294,7 @@ const Sniffer: React.FC = () => {
         <Divider className="my-2" />
         <div className="flex flex-col items-stretch">
           <h3
-            className={`mb-2 ${
-              dirtyFields.has('skipDstAddress') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-            }`}
+            className={`mb-2 ${dirtyFields.has('skipDstAddress') ? MODIFIED_INDICATOR_CLASS : ''}`}
           >
             {t('sniffer.skipDstAddress.title')}
           </h3>
@@ -310,9 +303,7 @@ const Sniffer: React.FC = () => {
         <Divider className="my-2" />
         <div className="flex flex-col items-stretch">
           <h3
-            className={`mb-2 ${
-              dirtyFields.has('skipSrcAddress') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-            }`}
+            className={`mb-2 ${dirtyFields.has('skipSrcAddress') ? MODIFIED_INDICATOR_CLASS : ''}`}
           >
             {t('sniffer.skipSrcAddress.title')}
           </h3>

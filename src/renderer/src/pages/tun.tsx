@@ -6,7 +6,7 @@ import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useFormDraft } from '@renderer/hooks/use-form-draft'
 import { parsePositiveIntInput } from '@renderer/utils/draft'
-import { invalidInputProps } from '@renderer/utils/form-style'
+import { invalidInputProps, MODIFIED_INDICATOR_CLASS } from '@renderer/utils/form-style'
 import { platform } from '@renderer/utils/init'
 import {
   manualGrantCorePermition,
@@ -358,7 +358,7 @@ const Tun: React.FC = () => {
         <div className="flex flex-col items-stretch">
           <h3
             className={`mb-2 ${
-              dirtyFields.has('routeExcludeAddress') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
+              dirtyFields.has('routeExcludeAddress') ? MODIFIED_INDICATOR_CLASS : ''
             }`}
           >
             {t('tun.excludeAddress.title')}

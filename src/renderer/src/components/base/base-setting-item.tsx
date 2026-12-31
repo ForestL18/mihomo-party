@@ -17,11 +17,14 @@ const SettingItem: React.FC<Props> = (props) => {
 
   return (
     <>
-      <div
-        className={`select-text h-[32px] w-full flex justify-between ${
-          modified ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-        }`}
-      >
+      <div className="relative select-text h-[32px] w-full flex justify-between">
+        {modified && (
+          <span
+            aria-hidden="true"
+            data-modified-indicator="true"
+            className="pointer-events-none absolute -left-2 top-1 bottom-1 w-0.5 rounded-full bg-primary"
+          />
+        )}
         <div className="h-full flex items-center">
           <h4 className="h-full text-md leading-[32px] whitespace-nowrap">{title}</h4>
           <div>

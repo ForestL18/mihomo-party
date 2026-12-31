@@ -5,6 +5,7 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useFormDraft } from '@renderer/hooks/use-form-draft'
+import { MODIFIED_INDICATOR_CLASS } from '@renderer/utils/form-style'
 import { patchAppConfig as patchAppConfigIpc, patchControledAndRestart } from '@renderer/utils/ipc'
 import React, { Key, ReactNode, useMemo } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
@@ -278,11 +279,7 @@ const DNS: React.FC = () => {
               />
             </SettingItem>
             <div className="flex flex-col items-stretch">
-              <h3
-                className={
-                  dirtyFields.has('fakeIPFilter') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-                }
-              >
+              <h3 className={dirtyFields.has('fakeIPFilter') ? MODIFIED_INDICATOR_CLASS : ''}>
                 {t('dns.fakeIp.filter')}
               </h3>
               {renderListInputs('fakeIPFilter', t('dns.fakeIp.filterPlaceholder'))}
@@ -314,42 +311,28 @@ const DNS: React.FC = () => {
         </SettingItem>
 
         <div className="flex flex-col items-stretch">
-          <h3
-            className={
-              dirtyFields.has('defaultNameserver') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-            }
-          >
+          <h3 className={dirtyFields.has('defaultNameserver') ? MODIFIED_INDICATOR_CLASS : ''}>
             {t('dns.defaultNameserver')}
           </h3>
           {renderListInputs('defaultNameserver', t('dns.defaultNameserverPlaceholder'))}
         </div>
         <Divider className="my-2" />
         <div className="flex flex-col items-stretch">
-          <h3
-            className={
-              dirtyFields.has('proxyServerNameserver') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-            }
-          >
+          <h3 className={dirtyFields.has('proxyServerNameserver') ? MODIFIED_INDICATOR_CLASS : ''}>
             {t('dns.proxyServerNameserver')}
           </h3>
           {renderListInputs('proxyServerNameserver', t('dns.proxyServerNameserverPlaceholder'))}
         </div>
         <Divider className="my-2" />
         <div className="flex flex-col items-stretch">
-          <h3
-            className={dirtyFields.has('nameserver') ? 'border-l-2 border-primary pl-2 -ml-2' : ''}
-          >
+          <h3 className={dirtyFields.has('nameserver') ? MODIFIED_INDICATOR_CLASS : ''}>
             {t('dns.nameserver')}
           </h3>
           {renderListInputs('nameserver', t('dns.nameserverPlaceholder'))}
         </div>
         <Divider className="my-2" />
         <div className="flex flex-col items-stretch">
-          <h3
-            className={
-              dirtyFields.has('directNameserver') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-            }
-          >
+          <h3 className={dirtyFields.has('directNameserver') ? MODIFIED_INDICATOR_CLASS : ''}>
             {t('dns.directNameserver')}
           </h3>
           {renderListInputs('directNameserver', t('dns.directNameserverPlaceholder'))}
@@ -373,7 +356,7 @@ const DNS: React.FC = () => {
             <div className="flex flex-col items-stretch">
               <h3
                 className={`mb-2 ${
-                  dirtyFields.has('nameserverPolicy') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
+                  dirtyFields.has('nameserverPolicy') ? MODIFIED_INDICATOR_CLASS : ''
                 }`}
               >
                 {t('dns.nameserverPolicy.list')}
@@ -450,11 +433,7 @@ const DNS: React.FC = () => {
         </SettingItem>
         {draft.useHosts && (
           <div className="flex flex-col items-stretch">
-            <h3
-              className={`mb-2 ${
-                dirtyFields.has('hosts') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-              }`}
-            >
+            <h3 className={`mb-2 ${dirtyFields.has('hosts') ? MODIFIED_INDICATOR_CLASS : ''}`}>
               {t('dns.customHosts.list')}
             </h3>
             {[...draft.hosts, { domain: '', value: '' }].map(({ domain, value }, index) => (

@@ -6,6 +6,7 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import PacEditorModal from '@renderer/components/sysproxy/pac-editor-modal'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useFormDraft } from '@renderer/hooks/use-form-draft'
+import { MODIFIED_INDICATOR_CLASS } from '@renderer/utils/form-style'
 import { platform } from '@renderer/utils/init'
 import { openUWPTool, saveAndEnableSysProxy } from '@renderer/utils/ipc'
 import React, { Key, useMemo, useState } from 'react'
@@ -209,11 +210,7 @@ const Sysproxy: React.FC = () => {
               </Button>
             </SettingItem>
             <div className="flex flex-col items-stretch">
-              <h3
-                className={`mb-2 ${
-                  dirtyFields.has('bypass') ? 'border-l-2 border-primary pl-2 -ml-2' : ''
-                }`}
-              >
+              <h3 className={`mb-2 ${dirtyFields.has('bypass') ? MODIFIED_INDICATOR_CLASS : ''}`}>
                 {t('sysproxy.bypass.title')}
               </h3>
               {[...draft.bypass, ''].map((domain, index) => (
