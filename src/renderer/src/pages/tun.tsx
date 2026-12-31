@@ -76,9 +76,9 @@ const Tun: React.FC = () => {
       autoDetectInterface,
       strictRoute,
       disableIcmpForwarding,
-      mtu: mtu.toString(),
-      dnsHijack,
-      routeExcludeAddress
+      mtu: (mtu ?? 1500).toString(),
+      dnsHijack: Array.isArray(dnsHijack) ? dnsHijack : ['any:53'],
+      routeExcludeAddress: Array.isArray(routeExcludeAddress) ? routeExcludeAddress : []
     }),
     [
       autoSetDNS,

@@ -71,11 +71,15 @@ const Sniffer: React.FC = () => {
       parsePureIP,
       forceDNSMapping,
       overrideDestination,
-      sniff,
-      skipDomain,
-      forceDomain,
-      skipDstAddress,
-      skipSrcAddress
+      sniff: sniff || {
+        HTTP: { ports: [80, 443], 'override-destination': false },
+        TLS: { ports: [443] },
+        QUIC: { ports: [] }
+      },
+      skipDomain: Array.isArray(skipDomain) ? skipDomain : ['+.push.apple.com'],
+      forceDomain: Array.isArray(forceDomain) ? forceDomain : [],
+      skipDstAddress: Array.isArray(skipDstAddress) ? skipDstAddress : [],
+      skipSrcAddress: Array.isArray(skipSrcAddress) ? skipSrcAddress : []
     }),
     [
       parsePureIP,
@@ -251,7 +255,7 @@ const Sniffer: React.FC = () => {
             size="sm"
             className="w-[50%]"
             placeholder={t('sniffer.sniff.ports.placeholder')}
-            value={draft.sniff.HTTP?.ports.join(',')}
+            value={draft.sniff.HTTP?.ports?.join(',') ?? ''}
             onValueChange={(v) => handleSniffPortChange('HTTP', v)}
           />
         </SettingItem>
@@ -260,7 +264,7 @@ const Sniffer: React.FC = () => {
             size="sm"
             className="w-[50%]"
             placeholder={t('sniffer.sniff.ports.placeholder')}
-            value={draft.sniff.TLS?.ports.join(',')}
+            value={draft.sniff.TLS?.ports?.join(',') ?? ''}
             onValueChange={(v) => handleSniffPortChange('TLS', v)}
           />
         </SettingItem>
@@ -269,7 +273,7 @@ const Sniffer: React.FC = () => {
             size="sm"
             className="w-[50%]"
             placeholder={t('sniffer.sniff.ports.placeholder')}
-            value={draft.sniff.QUIC?.ports.join(',')}
+            value={draft.sniff.QUIC?.ports?.join(',') ?? ''}
             onValueChange={(v) => handleSniffPortChange('QUIC', v)}
           />
         </SettingItem>

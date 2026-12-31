@@ -188,7 +188,11 @@ export function buildSettingsServerState(
     hideNativeTrayIcon: cfg.hideNativeTrayIcon ?? true,
     autoQuitWithoutCore: Boolean(cfg.autoQuitWithoutCore ?? false),
     autoQuitWithoutCoreDelay: String(lightDelaySeconds(cfg.autoQuitWithoutCoreDelay ?? 60)),
-    envType: normalizeEnvType(cfg.envType ?? [currentPlatform === 'win32' ? 'powershell' : 'bash']),
+    envType: normalizeEnvType(
+      Array.isArray(cfg.envType)
+        ? cfg.envType
+        : [currentPlatform === 'win32' ? 'powershell' : 'bash']
+    ),
     showFloatingWindow,
     spinFloatingIcon: cfg.spinFloatingIcon ?? true,
     disableTray,
@@ -240,7 +244,7 @@ export function buildSettingsServerState(
     controlDns: cfg.controlDns ?? true,
     controlSniff: cfg.controlSniff ?? true,
     autoCloseConnection: cfg.autoCloseConnection ?? true,
-    pauseSSID: cfg.pauseSSID ?? [],
+    pauseSSID: Array.isArray(cfg.pauseSSID) ? cfg.pauseSSID : [],
 
     showWindowShortcut: cfg.showWindowShortcut ?? '',
     showFloatingWindowShortcut: cfg.showFloatingWindowShortcut ?? '',
@@ -460,7 +464,13 @@ export function planSettingsSave(baseline: SettingsDraft, draft: SettingsDraft):
       : null
 
   const tray =
-    baseline.disableTray !== effectiveDisableTray ? (effectiveDisableTray ? 'close' : 'show') : null
+    floatingWindow === 'close'
+      ? null
+      : baseline.disableTray !== effectiveDisableTray
+        ? effectiveDisableTray
+          ? 'close'
+          : 'show'
+        : null
 
   const updateFloatingWindow =
     draft.showFloatingWindow && baseline.spinFloatingIcon !== draft.spinFloatingIcon

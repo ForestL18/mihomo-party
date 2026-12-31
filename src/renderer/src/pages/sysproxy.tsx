@@ -18,8 +18,8 @@ function FindProxyForURL(url, host) {
 }
 `
 
-const defaultBypass: string[] =
-  platform === 'linux'
+function getDefaultBypass(): string[] {
+  return platform === 'linux'
     ? ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1']
     : platform === 'darwin'
       ? [
@@ -55,6 +55,7 @@ const defaultBypass: string[] =
           '172.31.*',
           '<local>'
         ]
+}
 
 interface SysproxyDraft extends Record<string, unknown> {
   host: string
@@ -66,16 +67,17 @@ interface SysproxyDraft extends Record<string, unknown> {
 const Sysproxy: React.FC = () => {
   const { t } = useTranslation()
   const { appConfig, mutateAppConfig } = useAppConfig()
-  const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
+  const sysProxy = appConfig?.sysProxy || ({ enable: false } as ISysProxyConfig)
+  const defaultBypass = useMemo(() => getDefaultBypass(), [])
 
   const serverState = useMemo<SysproxyDraft>(
     () => ({
       host: sysProxy.host ?? '',
-      bypass: sysProxy.bypass ?? defaultBypass,
+      bypass: Array.isArray(sysProxy.bypass) ? sysProxy.bypass : defaultBypass,
       mode: sysProxy.mode ?? 'manual',
       pacScript: sysProxy.pacScript ?? defaultPacScript
     }),
-    [sysProxy.host, sysProxy.bypass, sysProxy.mode, sysProxy.pacScript]
+    [sysProxy.host, sysProxy.bypass, sysProxy.mode, sysProxy.pacScript, defaultBypass]
   )
 
   const { draft, dirtyFields, dirtyCount, dirty, saving, setField, discard, runSave } =

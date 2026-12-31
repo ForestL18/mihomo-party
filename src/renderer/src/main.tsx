@@ -8,7 +8,7 @@ import { init, platform } from '@renderer/utils/init'
 import '@renderer/assets/main.css'
 import App from '@renderer/App'
 import routes from '@renderer/routes'
-import BaseErrorBoundary from './components/base/base-error-boundary'
+import BaseErrorBoundary, { RouterErrorFallback } from './components/base/base-error-boundary'
 import { openDevTools, quitApp } from './utils/ipc'
 import { AppConfigProvider } from './hooks/use-app-config'
 import { ControledMihomoConfigProvider } from './hooks/use-controled-mihomo-config'
@@ -21,15 +21,34 @@ import './i18n'
 
 let F12Count = 0
 
-const router = createHashRouter([
-  {
-    path: '/',
-    element: <App />,
-    children: routes
-  }
-])
+const RootLayout: React.FC = () => (
+  <BaseErrorBoundary>
+    <AppConfigProvider>
+      <ControledMihomoConfigProvider>
+        <ProfileConfigProvider>
+          <OverrideConfigProvider>
+            <GroupsProvider>
+              <RulesProvider>
+                <App />
+              </RulesProvider>
+            </GroupsProvider>
+          </OverrideConfigProvider>
+        </ProfileConfigProvider>
+      </ControledMihomoConfigProvider>
+    </AppConfigProvider>
+  </BaseErrorBoundary>
+)
 
 init().then(() => {
+  const router = createHashRouter([
+    {
+      path: '/',
+      element: <RootLayout />,
+      errorElement: <RouterErrorFallback />,
+      children: routes
+    }
+  ])
+
   document.addEventListener('keydown', (e) => {
     if (platform !== 'darwin' && e.ctrlKey && e.key === 'q') {
       e.preventDefault()
@@ -67,19 +86,7 @@ init().then(() => {
       <HeroUIProvider>
         <NextThemesProvider attribute="class" enableSystem defaultTheme="dark">
           <BaseErrorBoundary>
-            <AppConfigProvider>
-              <ControledMihomoConfigProvider>
-                <ProfileConfigProvider>
-                  <OverrideConfigProvider>
-                    <GroupsProvider>
-                      <RulesProvider>
-                        <RouterProvider router={router} />
-                      </RulesProvider>
-                    </GroupsProvider>
-                  </OverrideConfigProvider>
-                </ProfileConfigProvider>
-              </ControledMihomoConfigProvider>
-            </AppConfigProvider>
+            <RouterProvider router={router} />
           </BaseErrorBoundary>
         </NextThemesProvider>
       </HeroUIProvider>

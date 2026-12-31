@@ -148,6 +148,8 @@ export function useFormDraft<T extends Record<string, unknown>>(params: {
           showSavedToast(result?.toastMessage)
         }
         return failedSet.size === 0
+      } catch {
+        return false
       } finally {
         savingRef.current = false
         setSaving(false)

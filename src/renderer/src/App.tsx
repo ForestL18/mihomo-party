@@ -44,6 +44,22 @@ export function getDriver(): ReturnType<typeof driver> | null {
   return driverInstance
 }
 
+const DEFAULT_SIDER_ORDER = [
+  'sysproxy',
+  'tun',
+  'profile',
+  'proxy',
+  'rule',
+  'resource',
+  'override',
+  'connection',
+  'mihomo',
+  'dns',
+  'sniff',
+  'log',
+  'substore'
+]
+
 const AppLayout: React.FC = () => {
   const { t } = useTranslation()
   const { appConfig, patchAppConfig } = useAppConfig()
@@ -52,21 +68,7 @@ const AppLayout: React.FC = () => {
     customTheme,
     useWindowFrame = false,
     siderWidth = 250,
-    siderOrder = [
-      'sysproxy',
-      'tun',
-      'profile',
-      'proxy',
-      'rule',
-      'resource',
-      'override',
-      'connection',
-      'mihomo',
-      'dns',
-      'sniff',
-      'log',
-      'substore'
-    ]
+    siderOrder = DEFAULT_SIDER_ORDER
   } = appConfig || {}
   const narrowWidth = platform === 'darwin' ? 70 : 60
   const [order, setOrder] = useState(siderOrder)
@@ -78,6 +80,7 @@ const AppLayout: React.FC = () => {
   const { setTheme, systemTheme } = useTheme()
   navigate = useNavigate()
   const location = useLocation()
+  const siderOrderKey = JSON.stringify(siderOrder)
   const setTitlebar = (): void => {
     if (!useWindowFrame && platform !== 'darwin') {
       const options = { height: 48 } as TitleBarOverlayOptions
@@ -94,7 +97,7 @@ const AppLayout: React.FC = () => {
   useEffect(() => {
     setOrder(siderOrder)
     setSiderWidthValue(siderWidth)
-  }, [siderOrder, siderWidth])
+  }, [siderOrderKey, siderWidth])
 
   useEffect(() => {
     siderWidthValueRef.current = siderWidthValue

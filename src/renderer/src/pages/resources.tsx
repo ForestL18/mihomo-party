@@ -29,7 +29,7 @@ const Resources: React.FC = () => {
       asn: rawGeoxUrl?.asn ?? DEFAULT_GEOX_URL.asn,
       geoMode: Boolean(geoMode),
       geoAutoUpdate: Boolean(geoAutoUpdate),
-      geoUpdateInterval: geoUpdateInterval.toString()
+      geoUpdateInterval: (geoUpdateInterval ?? 24).toString()
     }),
     [rawGeoxUrl, geoMode, geoAutoUpdate, geoUpdateInterval]
   )

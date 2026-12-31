@@ -124,7 +124,7 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
       >
         {props.children}
       </div>
-      <BaseSaveBar saveBar={saveBar} />
+      {saveBar && <BaseSaveBar saveBar={saveBar} />}
     </div>
   )
 })

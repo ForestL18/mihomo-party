@@ -44,6 +44,8 @@ export const UnsavedChangesProvider: React.FC<{ children: ReactNode }> = ({ chil
   const [shakeCount, setShakeCount] = useState(0)
   const [shakeActive, setShakeActive] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const shakeActiveRef = useRef(false)
+  const toastMessageRef = useRef<string | null>(null)
   const shakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -52,25 +54,44 @@ export const UnsavedChangesProvider: React.FC<{ children: ReactNode }> = ({ chil
       clearTimeout(toastTimerRef.current)
       toastTimerRef.current = null
     }
-    setToastMessage(null)
+    if (toastMessageRef.current !== null) {
+      toastMessageRef.current = null
+      setToastMessage(null)
+    }
+  }, [])
+
+  const clearShake = useCallback((): void => {
+    if (shakeTimerRef.current) {
+      clearTimeout(shakeTimerRef.current)
+      shakeTimerRef.current = null
+    }
+    if (shakeActiveRef.current) {
+      shakeActiveRef.current = false
+      setShakeActive(false)
+    }
   }, [])
 
   const triggerShake = useCallback((): void => {
     setShakeCount((c) => c + 1)
+    shakeActiveRef.current = true
     setShakeActive(true)
     if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current)
     shakeTimerRef.current = setTimeout(() => {
       shakeTimerRef.current = null
+      shakeActiveRef.current = false
       setShakeActive(false)
-    }, 1400)
+    }, 3000)
   }, [])
 
   const showSavedToast = useCallback(
     (message?: string): void => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-      setToastMessage(message || t('common.saved'))
+      const nextMsg = message || t('common.saved')
+      toastMessageRef.current = nextMsg
+      setToastMessage(nextMsg)
       toastTimerRef.current = setTimeout(() => {
         toastTimerRef.current = null
+        toastMessageRef.current = null
         setToastMessage(null)
       }, 1800)
     },
@@ -82,9 +103,11 @@ export const UnsavedChangesProvider: React.FC<{ children: ReactNode }> = ({ chil
       activePageRef.current = state
       if (state.dirty) {
         clearToast()
+      } else if (!state.saving) {
+        clearShake()
       }
     },
-    [clearToast]
+    [clearToast, clearShake]
   )
 
   const unregisterPageState = useCallback((id: string): void => {
@@ -95,7 +118,8 @@ export const UnsavedChangesProvider: React.FC<{ children: ReactNode }> = ({ chil
 
   useEffect(() => {
     clearToast()
-  }, [location.pathname, clearToast])
+    clearShake()
+  }, [location.pathname, clearToast, clearShake])
 
   useEffect(() => {
     return (): void => {
@@ -104,11 +128,22 @@ export const UnsavedChangesProvider: React.FC<{ children: ReactNode }> = ({ chil
     }
   }, [])
 
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (currentLocation.pathname === nextLocation.pathname) return false
-    const active = activePageRef.current
-    return Boolean(active && (active.dirty || active.saving))
-  })
+  const shouldBlock = useCallback(
+    ({
+      currentLocation,
+      nextLocation
+    }: {
+      currentLocation: { pathname: string }
+      nextLocation: { pathname: string }
+    }): boolean => {
+      if (currentLocation.pathname === nextLocation.pathname) return false
+      const active = activePageRef.current
+      return Boolean(active && (active.dirty || active.saving))
+    },
+    []
+  )
+
+  const blocker = useBlocker(shouldBlock)
 
   useEffect(() => {
     if (blocker.state === 'blocked') {

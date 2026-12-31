@@ -76,14 +76,20 @@ const DNS: React.FC = () => {
       ipv6,
       useHosts,
       enhancedMode,
-      fakeIPRange,
-      fakeIPFilter,
+      fakeIPRange: fakeIPRange ?? '198.18.0.1/16',
+      fakeIPFilter: Array.isArray(fakeIPFilter)
+        ? fakeIPFilter
+        : ['*', '+.lan', '+.local', 'time.*.com', 'ntp.*.com', '+.market.xiaomi.com'],
       useSystemHosts,
       respectRules,
-      defaultNameserver,
-      nameserver,
-      proxyServerNameserver,
-      directNameserver,
+      defaultNameserver: Array.isArray(defaultNameserver) ? defaultNameserver : ['tls://223.5.5.5'],
+      nameserver: Array.isArray(nameserver)
+        ? nameserver
+        : ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
+      proxyServerNameserver: Array.isArray(proxyServerNameserver)
+        ? proxyServerNameserver
+        : ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
+      directNameserver: Array.isArray(directNameserver) ? directNameserver : [],
       useNameserverPolicy: Boolean(useNameserverPolicy),
       nameserverPolicy: Object.entries(nameserverPolicy || {}).map(([domain, value]) => ({
         domain,

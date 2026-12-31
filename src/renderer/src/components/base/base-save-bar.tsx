@@ -1,7 +1,7 @@
 import { Button } from '@heroui/react'
 import { useUnsavedChanges } from '@renderer/hooks/use-unsaved-changes'
 import { AnimatePresence, motion, useAnimationControls } from 'framer-motion'
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MdCheckCircle } from 'react-icons/md'
 
@@ -23,6 +23,7 @@ const BaseSaveBar: React.FC<Props> = ({ saveBar }) => {
   const { t } = useTranslation()
   const { shakeCount, shakeActive, toastMessage } = useUnsavedChanges()
   const controls = useAnimationControls()
+  const lastShakeCountRef = useRef(shakeCount)
 
   const showSaveBar = Boolean(saveBar && (saveBar.dirty || saveBar.saving))
   const hasValidationError = Boolean(
@@ -31,11 +32,14 @@ const BaseSaveBar: React.FC<Props> = ({ saveBar }) => {
   const isAlert = shakeActive || hasValidationError
 
   useEffect(() => {
-    if (shakeCount > 0 && showSaveBar) {
-      void controls.start({
-        x: [0, -10, 10, -7, 7, -3, 3, 0],
-        transition: { duration: 0.4 }
-      })
+    if (shakeCount !== lastShakeCountRef.current) {
+      lastShakeCountRef.current = shakeCount
+      if (showSaveBar) {
+        void controls.start({
+          x: [0, -10, 10, -7, 7, -3, 3, 0],
+          transition: { duration: 0.4 }
+        })
+      }
     }
   }, [shakeCount, showSaveBar, controls])
 

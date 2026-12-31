@@ -207,7 +207,7 @@ test('settings-draft validates crons, numbers, duplicate shortcuts, and plans di
   })
   assert.equal(floatOffPlan.appConfigPatch.disableTray, false)
   assert.equal(floatOffPlan.uiEffects.floatingWindow, 'close')
-  assert.equal(floatOffPlan.uiEffects.tray, 'show')
+  assert.equal(floatOffPlan.uiEffects.tray, null)
   // useWindowFrame is deferred out of appConfigPatch until relaunch
   assert.equal('useWindowFrame' in floatOffPlan.appConfigPatch, false)
   assert.equal(floatOffPlan.useWindowFrameChanged, true)

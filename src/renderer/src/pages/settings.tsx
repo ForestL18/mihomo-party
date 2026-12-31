@@ -50,23 +50,17 @@ const Settings: React.FC = () => {
   const { appConfig, mutateAppConfig } = useAppConfig()
   const { mutateControledMihomoConfig } = useControledMihomoConfig()
   const { triggerShake } = useUnsavedChanges()
-  const {
-    data: autoStartData,
-    error: autoStartError,
-    mutate: mutateAutoStart
-  } = useSWR('checkAutoRun', checkAutoRun)
+  const { data: autoStartData, mutate: mutateAutoStart } = useSWR('checkAutoRun', checkAutoRun)
 
   const serverState = useMemo(
     () => buildSettingsServerState(appConfig, Boolean(autoStartData), platform),
     [appConfig, autoStartData]
   )
 
-  const ready = Boolean(appConfig) && (autoStartData !== undefined || autoStartError !== undefined)
-
   const { draft, dirtyFields, dirtyCount, dirty, saving, setField, patchDraft, discard, runSave } =
     useFormDraft({
       serverState,
-      ready
+      ready: Boolean(appConfig)
     })
 
   const validation = useMemo(() => validateSettingsDraft(draft), [draft])
@@ -81,6 +75,9 @@ const Settings: React.FC = () => {
       try {
         if (Object.keys(plan.appConfigPatch).length > 0) {
           await patchAppConfigIpc(plan.appConfigPatch)
+          if (plan.appConfigPatch.proxyInTray !== undefined) {
+            window.electron.ipcRenderer.send('updateTrayMenu')
+          }
         }
 
         if (plan.autoStartChanged) {
