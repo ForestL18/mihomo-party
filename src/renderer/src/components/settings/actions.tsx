@@ -47,10 +47,8 @@ const Actions: React.FC = () => {
         />
       )}
       <SettingCard>
-        <SettingItem title={t('actions.guide.title')} divider>
-          <Button size="sm" onPress={() => getDriver()?.drive()}>
-            {t('actions.guide.button')}
-          </Button>
+        <SettingItem title={t('actions.version.title')} divider>
+          <div>v{version}</div>
         </SettingItem>
         <SettingItem title={t('actions.update.title')} divider>
           <Button
@@ -80,18 +78,9 @@ const Actions: React.FC = () => {
             {t('actions.update.button')}
           </Button>
         </SettingItem>
-        <SettingItem title={t('actions.reset.title')} help={t('actions.reset.tooltip')} divider>
-          <Button size="sm" onPress={() => setShowResetConfirm(true)}>
-            {t('actions.reset.button')}
-          </Button>
-        </SettingItem>
-        <SettingItem
-          title={t('actions.heapSnapshot.title')}
-          help={t('actions.heapSnapshot.tooltip')}
-          divider
-        >
-          <Button size="sm" onPress={createHeapSnapshot}>
-            {t('actions.heapSnapshot.button')}
+        <SettingItem title={t('actions.guide.title')} divider>
+          <Button size="sm" onPress={() => getDriver()?.drive()}>
+            {t('actions.guide.button')}
           </Button>
         </SettingItem>
         <SettingItem
@@ -108,8 +97,19 @@ const Actions: React.FC = () => {
             {t('actions.quit.button')}
           </Button>
         </SettingItem>
-        <SettingItem title={t('actions.version.title')}>
-          <div>v{version}</div>
+        <SettingItem
+          title={t('actions.heapSnapshot.title')}
+          help={t('actions.heapSnapshot.tooltip')}
+          divider
+        >
+          <Button size="sm" onPress={createHeapSnapshot}>
+            {t('actions.heapSnapshot.button')}
+          </Button>
+        </SettingItem>
+        <SettingItem title={t('actions.reset.title')} help={t('actions.reset.tooltip')}>
+          <Button size="sm" onPress={() => setShowResetConfirm(true)}>
+            {t('actions.reset.button')}
+          </Button>
         </SettingItem>
       </SettingCard>
     </>

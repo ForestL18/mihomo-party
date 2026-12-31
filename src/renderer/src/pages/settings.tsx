@@ -1,7 +1,10 @@
 import { Button } from '@heroui/react'
 import BasePage from '@renderer/components/base/base-page'
 import Actions from '@renderer/components/settings/actions'
+import AppearanceConfig from '@renderer/components/settings/appearance-config'
+import DesktopConfig from '@renderer/components/settings/desktop-config'
 import GeneralConfig from '@renderer/components/settings/general-config'
+import GistConfig from '@renderer/components/settings/gist-config'
 import MihomoConfig from '@renderer/components/settings/mihomo-config'
 import ShortcutConfig from '@renderer/components/settings/shortcut-config'
 import SiderConfig from '@renderer/components/settings/sider-config'
@@ -43,6 +46,12 @@ import React, { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IoLogoGithub } from 'react-icons/io5'
 import useSWR from 'swr'
+
+const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <h2 className="px-3 pt-3 first:pt-2 text-xs font-medium tracking-wide text-default-500">
+    {children}
+  </h2>
+)
 
 const Settings: React.FC = () => {
   const { t, i18n } = useTranslation()
@@ -227,12 +236,26 @@ const Settings: React.FC = () => {
         onDiscard: discard
       }}
     >
+      <SectionTitle>{t('settings.sections.general')}</SectionTitle>
       <GeneralConfig {...cardProps} />
-      <SubStoreConfig {...cardProps} />
+
+      <SectionTitle>{t('settings.sections.appearance')}</SectionTitle>
+      <AppearanceConfig {...cardProps} />
       <SiderConfig {...cardProps} />
-      <WebdavConfig {...cardProps} />
-      <MihomoConfig {...cardProps} />
+
+      <SectionTitle>{t('settings.sections.desktop')}</SectionTitle>
+      <DesktopConfig {...cardProps} />
       <ShortcutConfig {...cardProps} />
+
+      <SectionTitle>{t('settings.sections.core')}</SectionTitle>
+      <MihomoConfig {...cardProps} />
+
+      <SectionTitle>{t('settings.sections.sync')}</SectionTitle>
+      <WebdavConfig {...cardProps} />
+      <GistConfig {...cardProps} />
+      <SubStoreConfig {...cardProps} />
+
+      <SectionTitle>{t('settings.sections.about')}</SectionTitle>
       <Actions />
     </BasePage>
   )
