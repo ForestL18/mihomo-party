@@ -1,5 +1,4 @@
 import { Button, Input, Tab, Tabs } from '@heroui/react'
-import BaseConfirmModal from '@renderer/components/base/base-confirm-modal'
 import BasePage from '@renderer/components/base/base-page'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
@@ -88,7 +87,6 @@ const Sysproxy: React.FC = () => {
     })
 
   const [openPacEditor, setOpenPacEditor] = useState(false)
-  const [showResetBypassConfirm, setShowResetBypassConfirm] = useState(false)
 
   const handleBypassChange = (value: string, index: number): void => {
     const newBypass = [...draft.bypass]
@@ -147,18 +145,6 @@ const Sysproxy: React.FC = () => {
           }}
         />
       )}
-      {showResetBypassConfirm && (
-        <BaseConfirmModal
-          isOpen={showResetBypassConfirm}
-          title={t('sysproxy.bypass.resetConfirm.title')}
-          content={t('sysproxy.bypass.resetConfirm.content')}
-          onCancel={() => setShowResetBypassConfirm(false)}
-          onConfirm={() => {
-            setField('bypass', [...defaultBypass])
-            setShowResetBypassConfirm(false)
-          }}
-        />
-      )}
       <SettingCard className="sysproxy-settings">
         <SettingItem title={t('sysproxy.host.title')} modified={dirtyFields.has('host')} divider>
           <Input
@@ -205,7 +191,7 @@ const Sysproxy: React.FC = () => {
         {draft.mode === 'manual' && (
           <>
             <SettingItem title={t('sysproxy.bypass.resetDefault')} divider>
-              <Button size="sm" onPress={() => setShowResetBypassConfirm(true)}>
+              <Button size="sm" onPress={() => setField('bypass', [...defaultBypass])}>
                 {t('sysproxy.bypass.resetDefault')}
               </Button>
             </SettingItem>

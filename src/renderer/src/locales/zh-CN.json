@@ -312,8 +312,6 @@
   "sysproxy.pac.edit": "编辑 PAC 脚本",
   "sysproxy.bypass.title": "代理绕过",
   "sysproxy.bypass.resetDefault": "重置为默认代理绕过",
-  "sysproxy.bypass.resetConfirm.title": "确认重置",
-  "sysproxy.bypass.resetConfirm.content": "确定要将当前代理绕过列表重置为默认列表吗？当前自定义或修改的绕过规则将被覆盖。",
   "sysproxy.bypass.placeholder": "例: *.baidu.com",
   "tun.title": "虚拟网卡",
   "tun.firewall.title": "重设防火墙",

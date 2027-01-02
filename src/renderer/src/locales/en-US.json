@@ -312,8 +312,6 @@
   "sysproxy.pac.edit": "Edit PAC Script",
   "sysproxy.bypass.title": "Proxy Bypass",
   "sysproxy.bypass.resetDefault": "Reset to Default Bypass",
-  "sysproxy.bypass.resetConfirm.title": "Confirm Reset",
-  "sysproxy.bypass.resetConfirm.content": "Are you sure you want to reset the current proxy bypass list to the default list? Any custom or modified bypass rules will be overwritten.",
   "sysproxy.bypass.placeholder": "Example: *.baidu.com",
   "tun.title": "TUN",
   "tun.firewall.title": "Reset Firewall",
