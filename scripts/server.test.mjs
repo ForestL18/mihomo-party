@@ -773,3 +773,332 @@ test('toggleSysProxy rolls back enable to false on failure, formats IPv6 hosts, 
   await sysproxy.disableSysProxyIfOwned()
   assert.deepEqual(state.calls, ['disable'])
 })
+
+function createMockSessionGuardWindow() {
+  const listeners = new Map()
+  const hooks = new Map()
+  return {
+    on(event, listener) {
+      const list = listeners.get(event) ?? []
+      list.push(listener)
+      listeners.set(event, list)
+    },
+    hookWindowMessage(message, callback) {
+      hooks.set(message, callback)
+    },
+    emit(event) {
+      for (const listener of listeners.get(event) ?? []) {
+        listener()
+      }
+    },
+    emitHook(message, wParam, lParam = Buffer.alloc(4)) {
+      hooks.get(message)?.(wParam, lParam)
+    }
+  }
+}
+
+test('Windows RunOnce re-arm fires once after 35s when autorun is false and cancels on disable/autorun/non-Windows', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
+  t.after(async () => {
+    delete globalThis.serverAppConfig
+    await triggerSysProxy(false).catch(() => {})
+  })
+
+  // win32 + autorun=false -> triggers ensure-guard exactly once after 35s.
+  await sysproxy.syncSysProxyAutoRun(false)
+  state.calls.length = 0
+  state.rawArgs.length = 0
+  await triggerSysProxy(true)
+  assert.deepEqual(state.calls, ['proxy'])
+
+  t.mock.timers.tick(34_999)
+  await sysproxy.flushSysProxy()
+  assert.deepEqual(state.calls, ['proxy'])
+
+  t.mock.timers.tick(1)
+  await new Promise((resolve) => setImmediate(resolve))
+  await sysproxy.flushSysProxy()
+  assert.deepEqual(state.calls, ['proxy', 'ensure-guard'])
+  assert.ok(state.rawArgs[1].includes('--state-file'))
+  assert.ok(state.rawArgs[1].includes('--lock-file'))
+  assert.ok(state.rawArgs[1].includes('--guard-wait'))
+
+  // Re-enabling after already re-armed does not schedule a second ensure-guard.
+  state.calls.length = 0
+  await triggerSysProxy(true)
+  t.mock.timers.tick(40_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  await sysproxy.flushSysProxy()
+  assert.deepEqual(state.calls, ['proxy'])
+
+  // Disabling before 35s cancels pending ensure-guard.
+  sysproxy.resetSysProxyShutdownDisabled()
+  await sysproxy.syncSysProxyAutoRun(false)
+  state.calls.length = 0
+  await triggerSysProxy(true)
+  t.mock.timers.tick(10_000)
+  await triggerSysProxy(false)
+  t.mock.timers.tick(30_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  await sysproxy.flushSysProxy()
+  assert.deepEqual(state.calls, ['proxy', 'disable'])
+
+  // Enabling autorun before 35s cancels pending ensure-guard.
+  sysproxy.resetSysProxyShutdownDisabled()
+  await sysproxy.syncSysProxyAutoRun(false)
+  state.calls.length = 0
+  await triggerSysProxy(true)
+  t.mock.timers.tick(10_000)
+  await sysproxy.syncSysProxyAutoRun(true)
+  t.mock.timers.tick(30_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  await sysproxy.flushSysProxy()
+  assert.deepEqual(state.calls, ['proxy', 'set-autorun'])
+
+  // win32 + autorun=true does not schedule ensure-guard.
+  sysproxy.resetSysProxyShutdownDisabled()
+  state.calls.length = 0
+  await triggerSysProxy(true)
+  t.mock.timers.tick(40_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  await sysproxy.flushSysProxy()
+  assert.deepEqual(state.calls, ['proxy'])
+
+  // Non-Windows platforms (linux/darwin) never schedule ensure-guard.
+  for (const plat of ['linux', 'darwin']) {
+    Object.defineProperty(process, 'platform', { value: plat, configurable: true })
+    sysproxy.resetSysProxyShutdownDisabled()
+    await sysproxy.syncSysProxyAutoRun(false)
+    state.calls.length = 0
+    await triggerSysProxy(true)
+    t.mock.timers.tick(40_000)
+    await new Promise((resolve) => setImmediate(resolve))
+    await sysproxy.flushSysProxy()
+    assert.deepEqual(state.calls, ['proxy'])
+  }
+})
+
+test('disableSysProxySyncIfOwned skips spawning CLI when unowned and disables when owned by state file or memory', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = { sysProxy: { enable: false, mode: 'manual', host: '127.0.0.1' } }
+  t.after(async () => {
+    delete globalThis.serverAppConfig
+    await rm(join(dir, 'sysproxy-state.json'), { force: true })
+  })
+
+  // Reset in-memory active state and remove state file.
+  await triggerSysProxy(false)
+  await rm(join(dir, 'sysproxy-state.json'), { force: true })
+
+  const syncCalls = []
+  state.execSync = (_bin, args) => {
+    syncCalls.push(args)
+    return ''
+  }
+
+  // Unowned (no state file, inactive in memory) -> 0ms no-op, marks shutdown disabled.
+  assert.equal(sysproxy.isSysProxyOwnedSync(), false)
+  assert.equal(sysproxy.disableSysProxySyncIfOwned(true), true)
+  assert.equal(syncCalls.length, 0)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+
+  // State file proxy_enabled: false -> still unowned.
+  sysproxy.resetSysProxyShutdownDisabled()
+  sysproxy.pauseSysProxyRetry(false)
+  await writeFile(join(dir, 'sysproxy-state.json'), JSON.stringify({ proxy_enabled: false }))
+  assert.equal(sysproxy.isSysProxyOwnedSync(), false)
+  assert.equal(sysproxy.disableSysProxySyncIfOwned(true), true)
+  assert.equal(syncCalls.length, 0)
+
+  // State file proxy_enabled: true -> invokes disable synchronously.
+  sysproxy.resetSysProxyShutdownDisabled()
+  sysproxy.pauseSysProxyRetry(false)
+  await writeFile(join(dir, 'sysproxy-state.json'), JSON.stringify({ proxy_enabled: true }))
+  assert.equal(sysproxy.isSysProxyOwnedSync(), true)
+  assert.equal(sysproxy.disableSysProxySyncIfOwned(true), true)
+  assert.equal(syncCalls.length, 1)
+  assert.equal(syncCalls[0][0], 'disable')
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+
+  // Owned in memory even without state file -> invokes disable synchronously and clears memory flag.
+  await rm(join(dir, 'sysproxy-state.json'), { force: true })
+  sysproxy.resetSysProxyShutdownDisabled()
+  sysproxy.pauseSysProxyRetry(false)
+  globalThis.serverAppConfig.sysProxy.enable = true
+  await triggerSysProxy(true)
+  assert.equal(sysproxy.isSysProxyOwnedSync(), true)
+  syncCalls.length = 0
+  assert.equal(sysproxy.disableSysProxySyncIfOwned(true), true)
+  assert.equal(syncCalls.length, 1)
+  assert.equal(syncCalls[0][0], 'disable')
+  assert.equal(sysproxy.isSysProxyOwnedSync(), false)
+})
+
+test('attachWindowsSessionGuard handles normal shutdown, cancelled shutdown recovery, retry on failure, unowned no-op, and quitting guard', async (t) => {
+  const state = proxyFixture(t, 'win32')
+  globalThis.serverAppConfig = { sysProxy: { enable: true, mode: 'manual', host: '127.0.0.1' } }
+  t.after(async () => {
+    delete globalThis.serverAppConfig
+    await rm(join(dir, 'sysproxy-state.json'), { force: true })
+  })
+
+  const WM_ENDSESSION = 0x0016
+  await rm(join(dir, 'sysproxy-state.json'), { force: true })
+
+  // 1. Normal shutdown: query-session-end disables once, session-end confirms without duplicate disable.
+  const syncCalls = []
+  state.execSync = (_bin, args) => {
+    syncCalls.push(args)
+    return ''
+  }
+  await triggerSysProxy(true)
+  let confirmed = 0
+  let quitting = false
+  let win = createMockSessionGuardWindow()
+  sysproxy.attachWindowsSessionGuard(win, {
+    isQuitting: () => quitting,
+    onConfirmedSessionEnd: () => {
+      confirmed++
+    }
+  })
+
+  win.emit('query-session-end')
+  assert.equal(syncCalls.length, 1)
+  assert.equal(syncCalls[0][0], 'disable')
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+  assert.equal(confirmed, 0)
+
+  win.emitHook(WM_ENDSESSION, Buffer.from([1, 0, 0, 0]))
+  win.emit('session-end')
+  assert.equal(syncCalls.length, 1)
+  assert.equal(confirmed, 1)
+
+  // 2. Cancelled shutdown (4-byte and 8-byte zero wParam): unlocks shutdown gate, refreshes proxy, and allows subsequent shutdown.
+  for (const zeroBuf of [Buffer.alloc(4), Buffer.alloc(8)]) {
+    sysproxy.resetSysProxyShutdownDisabled()
+    sysproxy.pauseSysProxyRetry(false)
+    globalThis.serverAppConfig.sysProxy.enable = true
+    await triggerSysProxy(true)
+    state.calls.length = 0
+    syncCalls.length = 0
+    confirmed = 0
+    quitting = false
+    win = createMockSessionGuardWindow()
+    sysproxy.attachWindowsSessionGuard(win, {
+      isQuitting: () => quitting,
+      onConfirmedSessionEnd: () => {
+        confirmed++
+      }
+    })
+
+    win.emit('query-session-end')
+    assert.equal(syncCalls.length, 1)
+    assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+    assert.equal(confirmed, 0)
+
+    win.emitHook(WM_ENDSESSION, zeroBuf)
+    await sysproxy.flushSysProxy()
+    assert.equal(sysproxy.isSysProxyShutdownDisabled(), false)
+    assert.equal(confirmed, 0)
+    assert.deepEqual(state.calls, ['proxy'])
+    assert.equal(sysproxy.isSysProxyOwnedSync(), true)
+
+    // Subsequent real shutdown still disables cleanly.
+    win.emit('query-session-end')
+    assert.equal(syncCalls.length, 2)
+    win.emit('session-end')
+    assert.equal(syncCalls.length, 2)
+    assert.equal(confirmed, 1)
+  }
+
+  // 3. Failure in query-session-end is retried in session-end.
+  sysproxy.resetSysProxyShutdownDisabled()
+  sysproxy.pauseSysProxyRetry(false)
+  await triggerSysProxy(true)
+  syncCalls.length = 0
+  confirmed = 0
+  let failOnce = true
+  state.execSync = (_bin, args) => {
+    syncCalls.push(args)
+    if (failOnce) {
+      failOnce = false
+      throw new Error('transient failure')
+    }
+    return ''
+  }
+  win = createMockSessionGuardWindow()
+  sysproxy.attachWindowsSessionGuard(win, {
+    isQuitting: () => false,
+    onConfirmedSessionEnd: () => {
+      confirmed++
+    }
+  })
+
+  win.emit('query-session-end')
+  assert.equal(syncCalls.length, 1)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), false)
+  win.emit('session-end')
+  assert.equal(syncCalls.length, 2)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+  assert.equal(confirmed, 1)
+
+  // 4. Unowned proxy: neither query-session-end nor session-end spawns sysproxy CLI.
+  sysproxy.resetSysProxyShutdownDisabled()
+  sysproxy.pauseSysProxyRetry(false)
+  globalThis.serverAppConfig.sysProxy.enable = false
+  await triggerSysProxy(false)
+  await rm(join(dir, 'sysproxy-state.json'), { force: true })
+  syncCalls.length = 0
+  confirmed = 0
+  state.execSync = (_bin, args) => {
+    syncCalls.push(args)
+    return ''
+  }
+  win = createMockSessionGuardWindow()
+  sysproxy.attachWindowsSessionGuard(win, {
+    isQuitting: () => false,
+    onConfirmedSessionEnd: () => {
+      confirmed++
+    }
+  })
+
+  win.emit('query-session-end')
+  assert.equal(syncCalls.length, 0)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+  win.emit('session-end')
+  assert.equal(syncCalls.length, 0)
+  assert.equal(confirmed, 1)
+
+  // 5. When isQuitting() is true, query-session-end and WM_ENDSESSION(0) are safely ignored.
+  sysproxy.resetSysProxyShutdownDisabled()
+  sysproxy.pauseSysProxyRetry(false)
+  globalThis.serverAppConfig.sysProxy.enable = true
+  await triggerSysProxy(true)
+  state.calls.length = 0
+  syncCalls.length = 0
+  quitting = true
+  win = createMockSessionGuardWindow()
+  sysproxy.attachWindowsSessionGuard(win, {
+    isQuitting: () => quitting,
+    onConfirmedSessionEnd: () => {
+      confirmed++
+    }
+  })
+
+  win.emit('query-session-end')
+  assert.equal(syncCalls.length, 0)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), false)
+
+  // If prepared before quitting started, WM_ENDSESSION(0) after quitting starts does not recover.
+  quitting = false
+  win.emit('query-session-end')
+  assert.equal(syncCalls.length, 1)
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+  quitting = true
+  win.emitHook(WM_ENDSESSION, Buffer.alloc(8))
+  await sysproxy.flushSysProxy()
+  assert.equal(sysproxy.isSysProxyShutdownDisabled(), true)
+  assert.deepEqual(state.calls, [])
+})

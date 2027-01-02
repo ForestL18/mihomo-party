@@ -23,10 +23,13 @@ import {
   stopCore
 } from './core/manager'
 import {
+  attachWindowsSessionGuard,
   beginSysProxyShutdown,
   claimSysProxySession,
   disableSysProxyIfOwned,
   disableSysProxySync,
+  disableSysProxySyncIfOwned,
+  isSysProxyOwnedSync,
   isSysProxyShutdownDisabled,
   pauseSysProxyRetry,
   resetSysProxyShutdownDisabled,
@@ -49,7 +52,11 @@ import { appConfigPath, exePath, taskDir } from './utils/dirs'
 import path from 'path'
 import { startMonitor, stopMonitor } from './resolve/trafficMonitor'
 import { showFloatingWindow } from './resolve/floatingWindow'
-import { stopSubStoreBackendServer, stopSubStoreFrontendServer } from './resolve/server'
+import {
+  stopPacServer,
+  stopSubStoreBackendServer,
+  stopSubStoreFrontendServer
+} from './resolve/server'
 import { resetMainThemeKey } from './resolve/theme'
 import { clearQuitAction, runQuitAction } from './utils/quit-actions'
 import iconv from 'iconv-lite'
@@ -68,12 +75,12 @@ function notifySysProxyStateChanged(): void {
   ipcMain.emit('updateFloatingWindow')
 }
 
-// Keep a lightweight hidden window on Windows so WM_ENDSESSION / session-end
-// still fires after releaseIdleWindow destroys mainWindow.
+// Keep a lightweight hidden window on Windows so WM_QUERYENDSESSION /
+// WM_ENDSESSION still fire after releaseIdleWindow destroys mainWindow.
 function ensureSessionGuardWindow(): void {
   if (process.platform !== 'win32') return
   if (sessionGuardWindow && !sessionGuardWindow.isDestroyed()) return
-  sessionGuardWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     show: false,
     width: 0,
     height: 0,
@@ -83,15 +90,17 @@ function ensureSessionGuardWindow(): void {
       sandbox: true
     }
   })
-  sessionGuardWindow.on('session-end', () => {
-    beginSysProxyShutdown()
-    if (!isSysProxyShutdownDisabled()) {
-      disableSysProxySync()
+  sessionGuardWindow = win
+  attachWindowsSessionGuard(win, {
+    isQuitting: () => Boolean(quitting),
+    onConfirmedSessionEnd: () => {
+      void quitSafely()
     }
-    void quitSafely()
   })
-  sessionGuardWindow.once('closed', () => {
-    sessionGuardWindow = null
+  win.once('closed', () => {
+    if (sessionGuardWindow === win) {
+      sessionGuardWindow = null
+    }
   })
 }
 
@@ -312,9 +321,16 @@ async function shutdown(): Promise<boolean> {
     closeMetaUpdateWatcher()
   ])
   if (!isSysProxyShutdownDisabled()) {
-    await triggerSysProxy(false).catch(() => {
-      disableSysProxySync()
-    })
+    const shouldDisable =
+      isSysProxyOwnedSync() ||
+      (await getAppConfig().catch(() => undefined))?.sysProxy?.enable === true
+    if (shouldDisable) {
+      await triggerSysProxy(false).catch(() => {
+        disableSysProxySync()
+      })
+    } else {
+      await stopPacServer().catch(() => {})
+    }
   }
   runQuitAction()
   app.exit()
@@ -335,14 +351,14 @@ if (gotTheLock) {
 
   app.on('will-quit', () => {
     if (!isSysProxyShutdownDisabled()) {
-      disableSysProxySync()
+      disableSysProxySyncIfOwned()
     }
   })
 
   powerMonitor.on('shutdown', () => {
     beginSysProxyShutdown()
     if (!isSysProxyShutdownDisabled()) {
-      disableSysProxySync()
+      disableSysProxySyncIfOwned()
     }
     void quitSafely()
   })

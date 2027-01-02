@@ -3,6 +3,7 @@ import { hasRunningCore, isCoreBusyOrStopping } from '../core/manager'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { promisify } from 'util'
 import { execFile, execFileSync } from 'child_process'
+import { readFileSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { sysProxyBinPath, sysProxyLockPath, sysProxyStatePath } from '../utils/dirs'
 import { net } from 'electron'
@@ -10,6 +11,8 @@ import { net } from 'electron'
 const execFilePromise = promisify(execFile)
 const GUARD_WAIT = '30s'
 const SYNC_THROTTLE_MS = 300
+const WIN_RUNONCE_REARM_DELAY_MS = 35_000
+const WM_ENDSESSION = 0x0016
 
 const DEFAULT_BYPASS_BY_PLATFORM: Record<string, string[]> = {
   linux: ['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1'],
@@ -61,13 +64,63 @@ export interface SysProxyStatus {
   }
 }
 
+export interface SessionGuardWindowLike {
+  on(event: 'query-session-end', listener: () => void): unknown
+  on(event: 'session-end', listener: () => void): unknown
+  hookWindowMessage(message: number, callback: (wParam: Buffer, lParam: Buffer) => void): void
+}
+
 let triggerSysProxyTimer: NodeJS.Timeout | null = null
+let winRunOnceRearmTimer: NodeJS.Timeout | null = null
+let winRunOnceRearmed = false
+let knownAutoRun: boolean | undefined = undefined
+let sysProxyPotentiallyActive = false
 let sysProxyRetryPaused = false
 let sysProxyShuttingDown = false
 let sysProxyShutdownDisabled = false
 let lastPartyPacPort = 0
 let lastSyncTime = 0
 let proxyPending = Promise.resolve()
+
+function clearWinRunOnceRearmTimer(): void {
+  if (winRunOnceRearmTimer) {
+    clearTimeout(winRunOnceRearmTimer)
+    winRunOnceRearmTimer = null
+  }
+}
+
+// On Windows with Party auto-run disabled, a user who manually launches Party
+// right after logon can write HKCU\...\RunOnce before Windows 11's delayed
+// Explorer RunOnce pass consumes it. Re-arm once after 35s via ensure-guard
+// without touching WinINet.
+function scheduleWinRunOnceRearm(): void {
+  if (
+    process.platform !== 'win32' ||
+    winRunOnceRearmed ||
+    winRunOnceRearmTimer !== null ||
+    knownAutoRun === true ||
+    sysProxyShuttingDown ||
+    sysProxyRetryPaused
+  ) {
+    return
+  }
+  const timer = setTimeout(() => {
+    winRunOnceRearmTimer = null
+    if (sysProxyShuttingDown || sysProxyRetryPaused || knownAutoRun === true) return
+    void queueSysProxy(async () => {
+      if (sysProxyShuttingDown || sysProxyRetryPaused || knownAutoRun === true) return
+      const { sysProxy } = await getAppConfig()
+      if (!sysProxy?.enable) return
+      await execFilePromise(sysProxyBinPath(), ['ensure-guard', ...guardArgs()], {
+        windowsHide: true,
+        timeout: 10_000
+      })
+      winRunOnceRearmed = true
+    }).catch(() => {})
+  }, WIN_RUNONCE_REARM_DELAY_MS)
+  timer.unref?.()
+  winRunOnceRearmTimer = timer
+}
 
 function getDefaultBypass(): string[] {
   return DEFAULT_BYPASS_BY_PLATFORM[process.platform] ?? DEFAULT_BYPASS_BY_PLATFORM.linux
@@ -111,6 +164,7 @@ function formatProxyHost(host?: string): string {
 
 export function beginSysProxyShutdown(): void {
   sysProxyShuttingDown = true
+  clearWinRunOnceRearmTimer()
   pauseSysProxyRetry(true)
 }
 
@@ -121,6 +175,8 @@ export function isSysProxyShutdownDisabled(): boolean {
 export function resetSysProxyShutdownDisabled(): void {
   sysProxyShutdownDisabled = false
   sysProxyShuttingDown = false
+  clearWinRunOnceRearmTimer()
+  winRunOnceRearmed = false
 }
 
 export function claimSysProxySession(autorun?: boolean): Promise<void> {
@@ -133,6 +189,12 @@ export function claimSysProxySession(autorun?: boolean): Promise<void> {
       windowsHide: true,
       timeout: 10_000
     })
+    if (typeof autorun === 'boolean') {
+      knownAutoRun = autorun
+      if (autorun) {
+        clearWinRunOnceRearmTimer()
+      }
+    }
   })
 }
 
@@ -146,6 +208,12 @@ export function syncSysProxyAutoRun(enabled: boolean): Promise<void> {
         timeout: 10_000
       }
     )
+    knownAutoRun = enabled
+    if (enabled) {
+      clearWinRunOnceRearmTimer()
+    } else if (sysProxyPotentiallyActive) {
+      scheduleWinRunOnceRearm()
+    }
   })
 }
 
@@ -261,11 +329,13 @@ export function syncSysProxyState(
 
     if (sysProxy?.enable) {
       if (status.proxy?.enable || status.pac?.enable) return
+      clearWinRunOnceRearmTimer()
       await stopPacServer().catch(() => {})
       await execFilePromise(sysProxyBinPath(), ['disable', ...guardArgs()], {
         windowsHide: true,
         timeout: 10_000
       }).catch(() => {})
+      sysProxyPotentiallyActive = false
       await patchAppConfig({ sysProxy: { enable: false } }).catch(() => {})
       onStateChanged?.()
       return
@@ -317,9 +387,12 @@ export function syncSysProxyState(
 
 export function pauseSysProxyRetry(paused: boolean): void {
   sysProxyRetryPaused = paused
-  if (paused && triggerSysProxyTimer) {
-    clearTimeout(triggerSysProxyTimer)
-    triggerSysProxyTimer = null
+  if (paused) {
+    if (triggerSysProxyTimer) {
+      clearTimeout(triggerSysProxyTimer)
+      triggerSysProxyTimer = null
+    }
+    clearWinRunOnceRearmTimer()
   }
 }
 
@@ -461,6 +534,7 @@ async function enableSysProxy(): Promise<void> {
     switch (mode || 'manual') {
       case 'auto': {
         if (!pacPort) throw new Error('PAC server is not listening')
+        sysProxyPotentiallyActive = true
         await execFilePromise(
           sysProxyBinPath(),
           ['pac', '--url', `http://${formattedHost}:${pacPort}/pac`, ...guardArgs()],
@@ -476,6 +550,7 @@ async function enableSysProxy(): Promise<void> {
       case 'manual': {
         const sep = process.platform === 'win32' ? ';' : ','
         const bypassStr = (bypass ?? []).join(sep)
+        sysProxyPotentiallyActive = true
         await execFilePromise(
           sysProxyBinPath(),
           ['proxy', '--server', `${formattedHost}:${port}`, '--bypass', bypassStr, ...guardArgs()],
@@ -487,6 +562,7 @@ async function enableSysProxy(): Promise<void> {
         break
       }
     }
+    scheduleWinRunOnceRearm()
   } catch (error) {
     await stopPacServer().catch(() => {})
     throw error
@@ -494,13 +570,26 @@ async function enableSysProxy(): Promise<void> {
 }
 
 async function disableSysProxy(): Promise<void> {
+  clearWinRunOnceRearmTimer()
   await stopPacServer()
   await execFilePromise(sysProxyBinPath(), ['disable', ...guardArgs()], {
     windowsHide: true,
     timeout: 10_000
   })
+  sysProxyPotentiallyActive = false
   if (sysProxyShuttingDown) {
     sysProxyShutdownDisabled = true
+  }
+}
+
+export function isSysProxyOwnedSync(): boolean {
+  if (sysProxyPotentiallyActive) return true
+  try {
+    const raw = readFileSync(sysProxyStatePath(), 'utf8')
+    const parsed = JSON.parse(raw) as { proxy_enabled?: boolean }
+    return parsed?.proxy_enabled === true
+  } catch {
+    return false
   }
 }
 
@@ -513,6 +602,8 @@ export function disableSysProxySync(forShutdown = true): boolean {
       windowsHide: true,
       timeout: 4000
     })
+    sysProxyPotentiallyActive = false
+    clearWinRunOnceRearmTimer()
     if (forShutdown) {
       sysProxyShutdownDisabled = true
     }
@@ -520,4 +611,56 @@ export function disableSysProxySync(forShutdown = true): boolean {
   } catch {
     return false
   }
+}
+
+export function disableSysProxySyncIfOwned(forShutdown = true): boolean {
+  if (forShutdown) {
+    beginSysProxyShutdown()
+  }
+  if (!isSysProxyOwnedSync()) {
+    clearWinRunOnceRearmTimer()
+    if (forShutdown) {
+      sysProxyShutdownDisabled = true
+    }
+    return true
+  }
+  return disableSysProxySync(forShutdown)
+}
+
+export function attachWindowsSessionGuard(
+  win: SessionGuardWindowLike,
+  options: {
+    isQuitting: () => boolean
+    onConfirmedSessionEnd: () => void
+  }
+): void {
+  let prepared = false
+
+  win.on('query-session-end', () => {
+    if (options.isQuitting()) return
+    prepared = true
+    beginSysProxyShutdown()
+    if (!isSysProxyShutdownDisabled()) {
+      disableSysProxySyncIfOwned()
+    }
+  })
+
+  win.hookWindowMessage(WM_ENDSESSION, (wParam) => {
+    if (!prepared || options.isQuitting()) return
+    if (wParam.length > 0 && wParam.every((b) => b === 0)) {
+      prepared = false
+      resetSysProxyShutdownDisabled()
+      pauseSysProxyRetry(false)
+      void refreshSysProxyIfEnabled().catch(() => {})
+    }
+  })
+
+  win.on('session-end', () => {
+    prepared = false
+    beginSysProxyShutdown()
+    if (!isSysProxyShutdownDisabled()) {
+      disableSysProxySyncIfOwned()
+    }
+    options.onConfirmedSessionEnd()
+  })
 }
